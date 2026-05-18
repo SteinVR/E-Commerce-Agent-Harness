@@ -1,0 +1,32 @@
+{
+  "name": "bitgn-pi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pi-native BitGN competition harness.",
+  "scripts": {
+    "pi": "pi",
+    "pi:profile": "tsx src/pi_harness/profile_cli.ts pi",
+    "profiles:setup": "tsx src/pi_harness/profile_cli.ts setup",
+    "profiles:status": "tsx src/pi_harness/profile_cli.ts status",
+    "profiles:doctor": "tsx src/pi_harness/profile_cli.ts doctor",
+    "profiles:auth-phase": "tsx src/pi_harness/profile_cli.ts auth-phase",
+    "profiles:login": "tsx src/pi_harness/profile_cli.ts login",
+    "profiles:login-all": "tsx src/pi_harness/profile_cli.ts login-all",
+    "typecheck": "tsc --noEmit",
+    "python:sync": "uv sync",
+    "verify": "npm run typecheck && npm run profiles:doctor"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "0.75.1",
+    "@earendil-works/pi-coding-agent": "0.75.1"
+  },
+  "devDependencies": {
+    "@types/node": "25.8.0",
+    "tsx": "4.22.1",
+    "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

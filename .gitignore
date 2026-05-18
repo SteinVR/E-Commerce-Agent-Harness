@@ -1,1 +1,19 @@
 .codex
+.pi
+# Node / TypeScript runtime
+node_modules/
+
+# Python runtime
+.venv/
+__pycache__/
+*.py[cod]
+
+# Project-local Pi runtime.
+# Auth files contain OAuth tokens and must never be committed.
+.pi/profiles/*/auth.json
+.pi/profiles/*/auth.json.lock
+.pi/profiles/*/sessions/
+.pi/sessions/
+.pi/npm/
+.pi/git/
+.pi/debug.log
