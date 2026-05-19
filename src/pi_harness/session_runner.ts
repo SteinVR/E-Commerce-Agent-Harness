@@ -17,7 +17,7 @@ import { createTodoTool } from "../pi_extensions/todo/tools.js";
 import { snapshotTextFiles } from "../shared/fs.js";
 import { summarizeError } from "../shared/logging.js";
 import { type AuditLogger } from "./audit_log.js";
-import { validateAuditLog, type AuditValidationResult } from "./audit_validator.js";
+import { auditLogHasSuccessfulAnswer, validateAuditLog, type AuditValidationResult } from "./audit_validator.js";
 import { type BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { type HarnessConfig } from "./config.js";
 import { buildTrialPrompt } from "./prompt_builder.js";
@@ -85,6 +85,10 @@ export async function runTrialSession(options: {
       agentsFilesOverride: (base) => ({
         agentsFiles: base.agentsFiles.filter((file) => isPathWithin(file.path, workspace.path)),
       }),
+      skillsOverride: (base) => ({
+        skills: base.skills.filter((skill) => isPathWithin(skill.filePath, workspace.path)),
+        diagnostics: base.diagnostics,
+      }),
       noExtensions: true,
       noPromptTemplates: true,
       noThemes: true,
@@ -126,7 +130,7 @@ export async function runTrialSession(options: {
       if (event.type === "message_end") {
         providerError = providerErrorFromMessage(event.message) ?? providerError;
       }
-      if (event.type === "tool_execution_start" && event.toolName === "answer") {
+      if (event.type === "tool_execution_end" && event.toolName === "answer" && !event.isError) {
         answered = true;
         providerError = undefined;
       }
@@ -135,6 +139,7 @@ export async function runTrialSession(options: {
     try {
       await promptWithWatchdog(session, prompt, config.trialTimeoutMs, config.stallTimeoutMs, audit);
       await settleAuditEvents(pendingAuditEvents);
+      answered = answered || (await auditLogHasSuccessfulAnswer(audit.jsonlPath));
       if (providerError && !answered) {
         throw new Error(providerError);
       }
@@ -157,6 +162,7 @@ export async function runTrialSession(options: {
     };
   } catch (error) {
     await audit.event({ type: "trial_error", error: summarizeError(error) });
+    answered = answered || (await auditLogHasSuccessfulAnswer(audit.jsonlPath).catch(() => false));
     const validation = await validateAuditLog(audit.jsonlPath).catch(() => ({ ok: false, findings: [] }));
     return {
       trialId: trial.trial_id,

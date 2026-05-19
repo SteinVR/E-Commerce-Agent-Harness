@@ -76,19 +76,40 @@ export async function validateAuditLog(path: string): Promise<AuditValidationRes
     }
   }
 
-  const answerCalls = toolCalls.filter((event) => event.tool === "answer");
+  const answerSucceeded = auditEventsHaveSuccessfulAnswer(events);
   const providerErrors = events.filter((event) => event.type === "message_end" && event.role === "assistant" && event.stopReason === "error");
-  if (answerCalls.length === 0 && providerErrors.length > 0) {
+  if (!answerSucceeded && providerErrors.length > 0) {
     findings.push({ severity: "P1", code: "provider_error", message: "assistant provider error occurred before answer" });
   }
-  if (events.some((event) => event.type === "agent_end") && answerCalls.length === 0) {
-    findings.push({ severity: "P2", code: "missing_answer", message: "agent ended without native answer tool call" });
+  if (events.some((event) => event.type === "agent_end") && !answerSucceeded) {
+    findings.push({ severity: "P2", code: "missing_answer", message: "agent ended without accepted native answer result" });
   }
 
   return {
     ok: findings.every((finding) => finding.severity === "P3"),
     findings,
   };
+}
+
+export async function auditLogHasSuccessfulAnswer(path: string): Promise<boolean> {
+  const text = await readFile(path, "utf8");
+  const events = text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  return auditEventsHaveSuccessfulAnswer(events);
+}
+
+export function auditEventsHaveSuccessfulAnswer(events: Array<Record<string, unknown>>): boolean {
+  return events.some((event) => isSuccessfulAnswerToolResult(event) || isSuccessfulAnswerExecutionEnd(event));
+}
+
+function isSuccessfulAnswerToolResult(event: Record<string, unknown>): boolean {
+  return event.type === "tool_result" && event.tool === "answer" && event.is_error === false;
+}
+
+function isSuccessfulAnswerExecutionEnd(event: Record<string, unknown>): boolean {
+  return event.type === "tool_execution_end" && event.toolName === "answer" && event.isError === false;
 }
 
 function validateLoadedContext(events: Array<Record<string, unknown>>, findings: AuditFinding[]): void {

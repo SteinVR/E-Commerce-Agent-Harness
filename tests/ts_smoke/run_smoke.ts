@@ -9,6 +9,7 @@ import { harnessConfigFromEnv, parseProfileList } from "../../src/pi_harness/con
 import { buildTrialPrompt } from "../../src/pi_harness/prompt_builder.js";
 import { classifyFailure, distributeRoundRobin, ProfileRoundRobin } from "../../src/pi_harness/profile_rotation.js";
 import { projectRoot } from "../../src/pi_harness/profile_config.js";
+import { sessionSubmissionBlockers } from "../../src/pi_harness/session_submission.js";
 
 async function main(): Promise<void> {
   assert.deepEqual(parseProfileList("pi-1,pi-2", ["pi-1"]), ["pi-1", "pi-2"]);
@@ -49,6 +50,9 @@ async function main(): Promise<void> {
   await audit.event({ type: "prompt_assembled", prompt: "x" });
   await audit.event({ type: "session_resources", agents_files: [{ path: "AGENTS.md", bytes: 1 }], skills: [{ name: "verification" }] });
   await audit.event({ type: "active_tools", tools: ["context", "read", "answer", "todo"] });
+  await audit.event({ type: "tool_call", tool: "answer", params: {} });
+  await audit.event({ type: "tool_result", tool: "answer", is_error: false });
+  await audit.event({ type: "agent_end" });
   await writeJson(join(audit.rootDir, "dummy.json"), { ok: true });
   const result = await validateAuditLog(audit.jsonlPath);
   assert.equal(result.ok, true);
@@ -79,6 +83,53 @@ async function main(): Promise<void> {
   const providerError = await validateAuditLog(providerErrorAudit.jsonlPath);
   assert.equal(providerError.ok, false);
   assert.ok(providerError.findings.some((finding) => finding.code === "provider_error"));
+
+  const failedAnswerAudit = new AuditLogger(config.runtimeLogsDir, "smoke_failed_answer");
+  await failedAnswerAudit.init();
+  await failedAnswerAudit.event({ type: "prompt_assembled", prompt: "x" });
+  await failedAnswerAudit.event({ type: "session_resources", agents_files: [{ path: "AGENTS.md", bytes: 1 }], skills: [] });
+  await failedAnswerAudit.event({ type: "active_tools", tools: ["answer"] });
+  await failedAnswerAudit.event({ type: "tool_call", tool: "answer", params: {} });
+  await failedAnswerAudit.event({ type: "tool_result", tool: "answer", is_error: true });
+  await failedAnswerAudit.event({ type: "agent_end" });
+  const failedAnswer = await validateAuditLog(failedAnswerAudit.jsonlPath);
+  assert.equal(failedAnswer.ok, false);
+  assert.ok(failedAnswer.findings.some((finding) => finding.code === "missing_answer"));
+
+  assert.deepEqual(
+    sessionSubmissionBlockers(["trial-1", "trial-2"], [
+      {
+        trialId: "trial-1",
+        taskId: "t01",
+        answered: true,
+        validation: { ok: true, findings: [] },
+      },
+    ]),
+    ["missing_outcome:trial-2"],
+  );
+  assert.deepEqual(
+    sessionSubmissionBlockers(["trial-1"], [
+      {
+        trialId: "trial-1",
+        taskId: "t01",
+        answered: false,
+        validation: { ok: false, findings: [{ severity: "P2", code: "missing_answer", message: "missing" }] },
+      },
+    ]),
+    ["unanswered:t01:trial-1"],
+  );
+  assert.deepEqual(
+    sessionSubmissionBlockers(["trial-1"], [
+      {
+        trialId: "trial-1",
+        taskId: "t01",
+        answered: true,
+        validation: { ok: true, findings: [] },
+        error: "usage_limit_reached",
+      },
+    ]),
+    ["redispatchable_error:t01:trial-1:quota"],
+  );
 }
 
 main().catch((error: unknown) => {

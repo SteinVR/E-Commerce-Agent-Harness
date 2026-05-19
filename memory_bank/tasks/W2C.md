@@ -10,6 +10,7 @@
 - Assistant `message_end` audit entries include text snippets, stop reason, error message, and summarized provider diagnostics.
 - Added `profile-health` to summarize recent audit/session evidence by profile without launching another trial.
 - Added opt-in `--require-healthy-profiles` preflight for `session` and `playground-suite`, plus `profile-health --fail-on-unhealthy`.
+- Review fix: runtime skill loading is filtered to the per-trial workspace, so profile/global skills are not included in the agent prompt.
 
 ## Verification Log
 
@@ -30,4 +31,4 @@ Done. Parallel runs are observable and reproducible through audit logs and compa
 
 ## Self-Review
 
-Checked that logs redact credential-looking values, preserve enough context for debugging agent behavior/provider failures, flag local context leakage, and carry score/state into compact reports.
+Checked that logs redact credential-looking values, preserve enough context for debugging agent behavior/provider failures, flag local context leakage, verify successful answer results, and carry score/state into compact reports.

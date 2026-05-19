@@ -9,6 +9,8 @@ import { harnessConfigFromEnv, type HarnessConfig } from "./config.js";
 import { classifyFailure, distributeRoundRobin, isRedispatchableFailure, profileHasAuth, ProfileRoundRobin } from "./profile_rotation.js";
 import { type ProfileId, assertProfileId } from "./profile_config.js";
 import { runTrialSession, type TrialRunOutcome } from "./session_runner.js";
+import { assertSessionSubmittable } from "./session_submission.js";
+import { auditEventsHaveSuccessfulAnswer } from "./audit_validator.js";
 
 type Command = "benchmark" | "playground" | "playground-suite" | "session" | "submit" | "probe-session" | "profile-health";
 
@@ -177,7 +179,9 @@ async function cmdSession(config: HarnessConfig, args: ParsedArgs): Promise<void
   await requireHealthyProfiles(config, args);
   const parallel = Number(args.options.parallel ?? "2");
   const runName = stringOption(args, "run-name");
-  const taskFilter = new Set(args.positionals);
+  if (args.positionals.length > 0) {
+    throw new Error("session task filters are not supported because filtered runs would be submitted incomplete; use playground-suite for task filters");
+  }
   const groupCount = Math.max(1, Math.min(parallel, config.parallelProfileGroups.length));
 
   await withProxy(config, async (proxy) => {
@@ -188,12 +192,13 @@ async function cmdSession(config: HarnessConfig, args: ParsedArgs): Promise<void
 
     const allOutcomes = (
       await Promise.all(
-        groups.map((trialIds, groupIndex) => runSessionGroup(config, run.run_id, groupIndex, trialIds, taskFilter)),
+        groups.map((trialIds, groupIndex) => runSessionGroup(config, run.run_id, groupIndex, trialIds)),
       )
     ).flat();
 
-    const submit = await proxy.submitRun(run.run_id, true);
     await writeOutcomeReport(config, run.run_id, runName, "session", allOutcomes);
+    assertSessionSubmittable(run.trial_ids, allOutcomes);
+    const submit = await proxy.submitRun(run.run_id, true);
     console.log(`submitted: run_id=${submit.run_id} state=${submit.state}`);
   });
 }
@@ -203,17 +208,12 @@ async function runSessionGroup(
   runId: string,
   groupIndex: number,
   trialIds: string[],
-  taskFilter: Set<string>,
 ): Promise<ScoredTrialOutcome[]> {
   return withProxy(config, async (proxy) => {
     const profiles = new ProfileRoundRobin(config.parallelProfileGroups[groupIndex] ?? config.profiles);
     const outcomes: ScoredTrialOutcome[] = [];
     for (const trialId of trialIds) {
       const trial = await proxy.startTrial(trialId);
-      if (taskFilter.size > 0 && !taskFilter.has(trial.task_id)) {
-        await proxy.endTrial(trial.trial_id);
-        continue;
-      }
       const outcome = await runSessionTrialWithRetries(config, proxy, trial, profiles, `session_${runId}_g${groupIndex}`);
       const result = await proxy.endTrial(trial.trial_id);
       await appendTrialResult(outcome, result);
@@ -459,7 +459,7 @@ async function readRecentAuditObservations(config: HarnessConfig, cutoffMs: numb
       (event) => event.type === "message_end" && event.role === "assistant" && event.stopReason === "error",
     );
     const reason = stringField(trialError, "error") || stringField(providerError, "errorMessage") || scoreDetail(trialResult).join(" | ");
-    const answered = events.some((event) => event.type === "tool_call" && event.tool === "answer");
+    const answered = auditEventsHaveSuccessfulAnswer(events);
     const auditOk = auditOkField(auditValidation);
     const score = numberField(trialResult, "score");
     observations.push({

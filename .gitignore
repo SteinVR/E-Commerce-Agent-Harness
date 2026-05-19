@@ -1,5 +1,6 @@
 .codex
 .pi
+.env
 # Node / TypeScript runtime
 node_modules/
 

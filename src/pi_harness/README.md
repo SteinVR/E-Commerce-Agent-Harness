@@ -11,6 +11,7 @@ cli.ts
 ├── audit_log.ts
 ├── audit_validator.ts
 ├── prompt_builder.ts
+├── session_submission.ts
 ├── runtime_workspace.ts -> ../runtime_template/
 ├── profile_cli.ts -> profile_config.ts
 └── config.ts -> profile_config.ts
@@ -24,6 +25,7 @@ cli.ts
 - `audit_log.ts` -- prompt, tool, session, and context audit writer under `logs/runtime/`.
 - `audit_validator.ts` -- focused audit checks for prompt/resource proof, workspace-only context loading, forbidden tool exposure, and answer completion.
 - `prompt_builder.ts` -- explicit user prompt assembly for trial agents.
+- `session_submission.ts` -- guards official session submission until every trial has a valid outcome and clean audit.
 - `runtime_workspace.ts` -- copies the committed native-tool runtime template into per-trial workspaces.
 - `profile_cli.ts` -- profile setup, OAuth status, login, auth-phase, and direct `pi` wrapper commands.
 - `profile_config.ts` -- profile paths and model/provider defaults.

@@ -9,6 +9,8 @@
 - Missing native `answer` with audit failure is treated as retryable when no answer was submitted.
 - Assistant provider errors surfaced in `message_end` are converted into trial errors so auth/quota failures exhaust or rotate profiles.
 - `2026-05-19` policy update: with `pi-3` retired, redispatch can still retry eligible failures but has no second default profile to fail over to.
+- Review fix: accepted answers are now detected only from successful `answer` tool results/execution-end events, not from answer tool start/call.
+- Review fix: official session submission is blocked when outcomes are missing, redispatchable errors remain, answers are missing, or audit validation fails.
 
 ## Verification Log
 
@@ -24,4 +26,4 @@ Done. Retry and watchdog mechanisms are implemented; full dev-run behavior remai
 
 ## Self-Review
 
-Checked that auth/quota/stall classes, provider message errors, and missing-answer audit failures do not get treated as ordinary completed task attempts.
+Checked that auth/quota/stall classes, provider message errors, failed answer attempts, incomplete sessions, and missing-answer audit failures do not get treated as ordinary completed task attempts.
