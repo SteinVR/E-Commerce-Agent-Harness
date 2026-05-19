@@ -1,0 +1,89 @@
+import { join } from "node:path";
+
+import {
+  DEFAULT_MODEL,
+  DEFAULT_THINKING,
+  OPENAI_CODEX_PROVIDER,
+  type ProfileId,
+  assertProfileId,
+  projectRoot,
+} from "./profile_config.js";
+
+export const DEFAULT_BENCHMARK_ID = "bitgn/pac1-dev";
+export const DEFAULT_BITGN_HOST = "https://api.bitgn.com";
+export const DEFAULT_TRIAL_TIMEOUT_MS = 20 * 60 * 1000;
+export const DEFAULT_STALL_TIMEOUT_MS = 3 * 60 * 1000;
+export const DEFAULT_MAX_RETRIES = 3;
+export const DEFAULT_PROFILE_IDS: ProfileId[] = ["pi-2"];
+
+export type HarnessConfig = {
+  bitgnHost: string;
+  benchmarkId: string;
+  bitgnApiKey: string;
+  provider: typeof OPENAI_CODEX_PROVIDER;
+  model: string;
+  thinkingLevel: string;
+  profiles: ProfileId[];
+  parallelProfileGroups: ProfileId[][];
+  trialTimeoutMs: number;
+  stallTimeoutMs: number;
+  maxRetries: number;
+  logsDir: string;
+  runtimeLogsDir: string;
+  reportsDir: string;
+  workspacesRoot: string;
+  runtimeTemplateDir: string;
+  proxyScriptPath: string;
+  pythonPath: string;
+};
+
+export function harnessConfigFromEnv(env: NodeJS.ProcessEnv = process.env): HarnessConfig {
+  const root = projectRoot();
+  const profiles = parseProfileList(env.PI_PROFILES, DEFAULT_PROFILE_IDS);
+  return {
+    bitgnHost: env.BITGN_HOST || DEFAULT_BITGN_HOST,
+    benchmarkId: env.BENCH_ID || env.BITGN_BENCHMARK_ID || DEFAULT_BENCHMARK_ID,
+    bitgnApiKey: env.BITGN_API_KEY || "",
+    provider: OPENAI_CODEX_PROVIDER,
+    model: env.PI_MODEL || DEFAULT_MODEL,
+    thinkingLevel: env.PI_THINKING || DEFAULT_THINKING,
+    profiles,
+    parallelProfileGroups: parseProfileGroups(env.PI_PROFILE_GROUPS, profiles),
+    trialTimeoutMs: parsePositiveInt(env.TRIAL_TIMEOUT_MS, DEFAULT_TRIAL_TIMEOUT_MS),
+    stallTimeoutMs: parsePositiveInt(env.STALL_TIMEOUT_MS, DEFAULT_STALL_TIMEOUT_MS),
+    maxRetries: parsePositiveInt(env.MAX_RETRIES, DEFAULT_MAX_RETRIES),
+    logsDir: join(root, "logs"),
+    runtimeLogsDir: join(root, "logs", "runtime"),
+    reportsDir: join(root, "logs", "project", "reports"),
+    workspacesRoot: join(root, "workspaces"),
+    runtimeTemplateDir: join(root, "src", "runtime_template"),
+    proxyScriptPath: join(root, "src", "bitgn_proxy", "server.py"),
+    pythonPath: env.PYTHON || join(root, ".venv", "bin", "python"),
+  };
+}
+
+export function parseProfileList(input: string | undefined, fallback: ProfileId[]): ProfileId[] {
+  const raw = input ? input.split(",").map((item) => item.trim()).filter(Boolean) : [];
+  const parsed = raw.length > 0 ? raw : fallback;
+  return parsed.map((profile) => assertProfileId(profile));
+}
+
+function parseProfileGroups(input: string | undefined, fallback: ProfileId[]): ProfileId[][] {
+  if (!input) {
+    return fallback.map((profile) => [profile]);
+  }
+  const groups = input
+    .split(";")
+    .map((group) => group.trim())
+    .filter(Boolean)
+    .map((group) => parseProfileList(group, []));
+  return groups.length > 0 ? groups : fallback.map((profile) => [profile]);
+}
+
+function parsePositiveInt(input: string | undefined, fallback: number): number {
+  if (!input) {
+    return fallback;
+  }
+  const value = Number.parseInt(input, 10);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}

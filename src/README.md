@@ -2,12 +2,20 @@
 
 ## Script Graph
 ```text
-src/
-├── [script_a.py] -> [script_b.py]
-├── [subpackage/] -> [shared contracts]
-└── [...]
+pi_harness/cli.ts
+├── pi_harness/session_runner.ts
+│   ├── pi_extensions/bitgn_trial_tools/tools.ts -> pi_harness/bitgn_proxy_client.ts
+│   ├── pi_extensions/todo/tools.ts
+│   ├── pi_harness/prompt_builder.ts
+│   └── pi_harness/runtime_workspace.ts -> runtime_template/
+├── pi_harness/profile_rotation.ts
+├── pi_harness/audit_log.ts -> shared/fs.ts
+└── bitgn_proxy/server.py -> bitgn ConnectRPC packages
 ```
 
 ## Scripts
-- `[script_or_dir]` -- purpose, responsibility boundary, main inputs/outputs, and key dependencies.
-- `[script_or_dir]` -- purpose, responsibility boundary, main inputs/outputs, and key dependencies.
+- `bitgn_proxy/` -- hidden Python JSONL proxy for HarnessService and PCM runtime RPCs.
+- `pi_harness/` -- TypeScript CLI, profile management, Pi session runner, audit validation, and orchestration.
+- `pi_extensions/` -- native Pi custom tools for BitGN trial operations and internal todo state.
+- `runtime_template/` -- per-trial workspace baseline with inherited AGENTS.md and verification skill.
+- `shared/` -- filesystem and runtime logging helpers.

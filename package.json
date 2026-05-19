@@ -6,6 +6,14 @@
   "description": "Pi-native BitGN competition harness.",
   "scripts": {
     "pi": "pi",
+    "harness": "tsx src/pi_harness/cli.ts",
+    "benchmark": "tsx src/pi_harness/cli.ts benchmark",
+    "playground": "tsx src/pi_harness/cli.ts playground",
+    "playground-suite": "tsx src/pi_harness/cli.ts playground-suite",
+    "session": "tsx src/pi_harness/cli.ts session",
+    "submit": "tsx src/pi_harness/cli.ts submit",
+    "probe-session": "tsx src/pi_harness/cli.ts probe-session",
+    "profile-health": "tsx src/pi_harness/cli.ts profile-health",
     "pi:profile": "tsx src/pi_harness/profile_cli.ts pi",
     "profiles:setup": "tsx src/pi_harness/profile_cli.ts setup",
     "profiles:status": "tsx src/pi_harness/profile_cli.ts status",
@@ -15,7 +23,8 @@
     "profiles:login-all": "tsx src/pi_harness/profile_cli.ts login-all",
     "typecheck": "tsc --noEmit",
     "python:sync": "uv sync",
-    "verify": "npm run typecheck && npm run profiles:doctor"
+    "test:smoke": "tsx tests/ts_smoke/run_smoke.ts && uv run python -m unittest discover -s tests -p 'test_*.py'",
+    "verify": "npm run typecheck && npm run test:smoke && npm run profiles:doctor"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "0.75.1",
