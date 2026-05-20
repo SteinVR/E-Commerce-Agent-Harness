@@ -28,6 +28,7 @@ const ALLOWED_TOOLS = new Set([
 ]);
 
 const FORBIDDEN_TOOLS = new Set(["bash", "edit", "grep", "ls"]);
+const SIDE_EFFECT_TOOLS = new Set(["write", "delete", "mkdir", "move"]);
 
 export async function validateAuditLog(path: string): Promise<AuditValidationResult> {
   const text = await readFile(path, "utf8");
@@ -49,9 +50,12 @@ export async function validateAuditLog(path: string): Promise<AuditValidationRes
 
   validateLoadedContext(events, findings);
 
+  const activeToolEvents = events.filter((event) => event.type === "active_tools");
+  if (activeToolEvents.length === 0) {
+    findings.push({ severity: "P1", code: "missing_active_tools", message: "active tool proof is absent" });
+  }
   const activeTools = new Set(
-    events
-      .filter((event) => event.type === "active_tools")
+    activeToolEvents
       .flatMap((event) => (Array.isArray(event.tools) ? event.tools : []))
       .filter((tool): tool is string => typeof tool === "string"),
   );
@@ -80,6 +84,7 @@ export async function validateAuditLog(path: string): Promise<AuditValidationRes
 
   const answerSucceeded = auditEventsHaveSuccessfulAnswer(events);
   validateVerificationSkillRead(events, answerSucceeded, workspace, skillRoots, findings);
+  validateSideEffectsAfterVerification(events, workspace, skillRoots, findings);
   const providerErrors = events.filter((event) => event.type === "message_end" && event.role === "assistant" && event.stopReason === "error");
   if (!answerSucceeded && providerErrors.length > 0) {
     findings.push({ severity: "P1", code: "provider_error", message: "assistant provider error occurred before answer" });
@@ -94,6 +99,30 @@ export async function validateAuditLog(path: string): Promise<AuditValidationRes
   };
 }
 
+function validateSideEffectsAfterVerification(
+  events: Array<Record<string, unknown>>,
+  workspace: string | undefined,
+  skillRoots: string[],
+  findings: AuditFinding[],
+): void {
+  if (!events.some((event) => hasVerificationSkill(event))) {
+    return;
+  }
+  const sideEffectIndex = events.findIndex((event) => isSuccessfulSideEffect(event));
+  if (sideEffectIndex < 0) {
+    return;
+  }
+  const verificationReadIndex = firstSuccessfulVerificationSkillReadIndex(events, workspace, skillRoots);
+  if (verificationReadIndex >= 0 && verificationReadIndex < sideEffectIndex) {
+    return;
+  }
+  findings.push({
+    severity: "P2",
+    code: "mutation_before_verification",
+    message: `successful ${sideEffectToolName(events[sideEffectIndex]) ?? "mutation"} occurred before verification skill was read`,
+  });
+}
+
 function validateVerificationSkillRead(
   events: Array<Record<string, unknown>>,
   answerSucceeded: boolean,
@@ -106,24 +135,38 @@ function validateVerificationSkillRead(
   }
   const answerIndex = events.findIndex((event) => isSuccessfulAnswerToolResult(event) || isSuccessfulAnswerExecutionEnd(event));
   const beforeAnswer = answerIndex >= 0 ? events.slice(0, answerIndex) : events;
-  const verificationRead = beforeAnswer.some((event, index) => {
-    if (event.type !== "tool_call" || event.tool !== "read") {
-      return false;
-    }
-    const params = event.params && typeof event.params === "object" ? (event.params as Record<string, unknown>) : {};
-    const readsVerificationSkill =
-      typeof params.path === "string" &&
-      isAllowedLocalSkillPath(params.path, workspace, skillRoots) &&
-      params.path.includes("verification");
-    return readsVerificationSkill && beforeAnswer.slice(index + 1).some((candidate) => isSuccessfulLocalSkillReadResult(candidate));
-  });
-  if (!verificationRead) {
+  if (firstSuccessfulVerificationSkillReadIndex(beforeAnswer, workspace, skillRoots) < 0) {
     findings.push({
       severity: "P2",
       code: "missing_verification_skill_read",
       message: "verification skill was available but not read before successful answer",
     });
   }
+}
+
+function firstSuccessfulVerificationSkillReadIndex(
+  events: Array<Record<string, unknown>>,
+  workspace: string | undefined,
+  skillRoots: string[],
+): number {
+  for (const [index, event] of events.entries()) {
+    if (event.type !== "tool_call" || event.tool !== "read") {
+      continue;
+    }
+    const params = event.params && typeof event.params === "object" ? (event.params as Record<string, unknown>) : {};
+    const readsVerificationSkill =
+      typeof params.path === "string" &&
+      isAllowedLocalSkillPath(params.path, workspace, skillRoots) &&
+      params.path.includes("verification");
+    if (!readsVerificationSkill) {
+      continue;
+    }
+    const resultOffset = events.slice(index + 1).findIndex((candidate) => isSuccessfulLocalSkillReadResult(candidate));
+    if (resultOffset >= 0) {
+      return index + 1 + resultOffset;
+    }
+  }
+  return -1;
 }
 
 function isSuccessfulLocalSkillReadResult(event: Record<string, unknown>): boolean {
@@ -140,8 +183,21 @@ export async function auditLogHasSuccessfulAnswer(path: string): Promise<boolean
   return auditEventsHaveSuccessfulAnswer(events);
 }
 
+export async function auditLogHasSuccessfulSideEffect(path: string): Promise<boolean> {
+  const text = await readFile(path, "utf8");
+  const events = text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  return auditEventsHaveSuccessfulSideEffect(events);
+}
+
 export function auditEventsHaveSuccessfulAnswer(events: Array<Record<string, unknown>>): boolean {
   return events.some((event) => isSuccessfulAnswerToolResult(event) || isSuccessfulAnswerExecutionEnd(event));
+}
+
+export function auditEventsHaveSuccessfulSideEffect(events: Array<Record<string, unknown>>): boolean {
+  return events.some((event) => isSuccessfulSideEffect(event));
 }
 
 function isSuccessfulAnswerToolResult(event: Record<string, unknown>): boolean {
@@ -150,6 +206,31 @@ function isSuccessfulAnswerToolResult(event: Record<string, unknown>): boolean {
 
 function isSuccessfulAnswerExecutionEnd(event: Record<string, unknown>): boolean {
   return event.type === "tool_execution_end" && event.toolName === "answer" && event.isError === false;
+}
+
+function isSuccessfulSideEffect(event: Record<string, unknown>): boolean {
+  return isSuccessfulSideEffectToolResult(event) || isSuccessfulSideEffectExecutionEnd(event);
+}
+
+function isSuccessfulSideEffectToolResult(event: Record<string, unknown>): boolean {
+  return event.type === "tool_result" && typeof event.tool === "string" && SIDE_EFFECT_TOOLS.has(event.tool) && event.is_error === false;
+}
+
+function isSuccessfulSideEffectExecutionEnd(event: Record<string, unknown>): boolean {
+  return event.type === "tool_execution_end" && typeof event.toolName === "string" && SIDE_EFFECT_TOOLS.has(event.toolName) && event.isError === false;
+}
+
+function sideEffectToolName(event: Record<string, unknown> | undefined): string | undefined {
+  if (!event) {
+    return undefined;
+  }
+  if (typeof event.tool === "string" && SIDE_EFFECT_TOOLS.has(event.tool)) {
+    return event.tool;
+  }
+  if (typeof event.toolName === "string" && SIDE_EFFECT_TOOLS.has(event.toolName)) {
+    return event.toolName;
+  }
+  return undefined;
 }
 
 function validateLoadedContext(events: Array<Record<string, unknown>>, findings: AuditFinding[]): void {

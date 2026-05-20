@@ -10,7 +10,7 @@ import { classifyFailure, distributeRoundRobin, isRedispatchableFailure, profile
 import { type ProfileId, assertProfileId } from "./profile_config.js";
 import { runTrialSession, type TrialRunOutcome } from "./session_runner.js";
 import { assertSessionSubmittable } from "./session_submission.js";
-import { auditEventsHaveSuccessfulAnswer } from "./audit_validator.js";
+import { auditEventsHaveSuccessfulAnswer, auditLogHasSuccessfulSideEffect } from "./audit_validator.js";
 
 type Command = "benchmark" | "playground" | "playground-suite" | "session" | "submit" | "probe-session" | "profile-health";
 
@@ -126,7 +126,7 @@ async function runPlaygroundTaskWithRetries(
     await appendTrialResult(outcome, result);
     const scored = withTrialResult(outcome, result);
     lastScored = scored;
-    const retryReason = retryReasonForScoredAttempt(scored);
+    const retryReason = await retryReasonForScoredAttempt(scored);
     if (!retryReason) {
       return scored;
     }
@@ -267,7 +267,7 @@ async function runSessionTrialWithRetries(
     const profile = profiles.next();
     const outcome = await runOneAttempt(config, proxy, trial, profile, `${label}_attempt${attempt}`);
     lastOutcome = outcome;
-    const retryReason = retryReasonForAttempt(outcome);
+    const retryReason = await retryReasonForAttempt(outcome);
     if (!retryReason) {
       return outcome;
     }
@@ -623,7 +623,15 @@ function scoreFromResult(result: { score: number; score_available?: boolean }): 
   return undefined;
 }
 
-function retryReasonForAttempt(outcome: TrialRunOutcome): string | undefined {
+async function retryReasonForAttempt(outcome: TrialRunOutcome): Promise<string | undefined> {
+  const reason = retryReasonForCompletedAttempt(outcome);
+  if (!reason || !(await auditLogHasSuccessfulSideEffect(outcome.auditPath))) {
+    return reason;
+  }
+  return undefined;
+}
+
+function retryReasonForCompletedAttempt(outcome: TrialRunOutcome): string | undefined {
   if (outcome.error) {
     const kind = classifyFailure(outcome.error);
     return isRedispatchableFailure(kind) ? kind : undefined;
@@ -639,18 +647,7 @@ function retryReasonForAttempt(outcome: TrialRunOutcome): string | undefined {
 }
 
 function retryReasonForScoredAttempt(outcome: ScoredTrialOutcome): string | undefined {
-  if (outcome.error) {
-    const kind = classifyFailure(outcome.error);
-    return isRedispatchableFailure(kind) ? kind : undefined;
-  }
-  if (!outcome.answered) {
-    return "missing_answer";
-  }
-  if (!outcome.validation.ok) {
-    const codes = outcome.validation.findings.map((finding) => finding.code).join(",");
-    return codes || "audit_validation_failed";
-  }
-  return undefined;
+  return retryReasonForCompletedAttempt(outcome);
 }
 
 function withTrialResult(outcome: TrialRunOutcome, result: TrialResult): ScoredTrialOutcome {

@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { writeJson } from "../../src/shared/fs.js";
 import { AuditLogger, redact } from "../../src/pi_harness/audit_log.js";
-import { validateAuditLog } from "../../src/pi_harness/audit_validator.js";
+import { auditLogHasSuccessfulSideEffect, validateAuditLog } from "../../src/pi_harness/audit_validator.js";
 import { harnessConfigFromEnv, parseProfileList } from "../../src/pi_harness/config.js";
 import { buildTrialPrompt } from "../../src/pi_harness/prompt_builder.js";
 import { classifyFailure, distributeRoundRobin, ProfileRoundRobin } from "../../src/pi_harness/profile_rotation.js";
@@ -110,6 +110,55 @@ async function main(): Promise<void> {
   const leaked = await validateAuditLog(leakedAudit.jsonlPath);
   assert.equal(leaked.ok, false);
   assert.ok(leaked.findings.some((finding) => finding.code === "local_context_leak"));
+
+  const earlyMutationAudit = new AuditLogger(config.runtimeLogsDir, "smoke_early_mutation");
+  await earlyMutationAudit.init();
+  await earlyMutationAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await earlyMutationAudit.event({ type: "prompt_assembled", prompt: "x" });
+  await earlyMutationAudit.event({
+    type: "session_resources",
+    agents_files: [{ path: "AGENTS.md", bytes: 1 }],
+    skills: [{ name: "verification", file_path: smokeSkillPath }],
+  });
+  await earlyMutationAudit.event({ type: "active_tools", tools: ["read", "write", "answer"] });
+  await earlyMutationAudit.event({ type: "tool_call", tool: "write", params: { path: "/data/out.txt", content: "x" } });
+  await earlyMutationAudit.event({ type: "tool_result", tool: "write", is_error: false });
+  await earlyMutationAudit.event({ type: "tool_call", tool: "read", params: { path: ".pi/skills/verification/SKILL.md" } });
+  await earlyMutationAudit.event({ type: "tool_result", tool: "read", details: { path: smokeSkillPath, local_skill: true }, is_error: false });
+  await earlyMutationAudit.event({ type: "tool_call", tool: "answer", params: {} });
+  await earlyMutationAudit.event({ type: "tool_result", tool: "answer", is_error: false });
+  const earlyMutation = await validateAuditLog(earlyMutationAudit.jsonlPath);
+  assert.equal(earlyMutation.ok, false);
+  assert.equal(await auditLogHasSuccessfulSideEffect(earlyMutationAudit.jsonlPath), true);
+  assert.ok(earlyMutation.findings.some((finding) => finding.code === "mutation_before_verification"));
+
+  const verifiedMutationAudit = new AuditLogger(config.runtimeLogsDir, "smoke_verified_mutation");
+  await verifiedMutationAudit.init();
+  await verifiedMutationAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await verifiedMutationAudit.event({ type: "prompt_assembled", prompt: "x" });
+  await verifiedMutationAudit.event({
+    type: "session_resources",
+    agents_files: [{ path: "AGENTS.md", bytes: 1 }],
+    skills: [{ name: "verification", file_path: smokeSkillPath }],
+  });
+  await verifiedMutationAudit.event({ type: "active_tools", tools: ["read", "write", "answer"] });
+  await verifiedMutationAudit.event({ type: "tool_call", tool: "read", params: { path: ".pi/skills/verification/SKILL.md" } });
+  await verifiedMutationAudit.event({ type: "tool_result", tool: "read", details: { path: smokeSkillPath, local_skill: true }, is_error: false });
+  await verifiedMutationAudit.event({ type: "tool_call", tool: "write", params: { path: "/data/out.txt", content: "x" } });
+  await verifiedMutationAudit.event({ type: "tool_result", tool: "write", is_error: false });
+  await verifiedMutationAudit.event({ type: "tool_call", tool: "answer", params: {} });
+  await verifiedMutationAudit.event({ type: "tool_result", tool: "answer", is_error: false });
+  const verifiedMutation = await validateAuditLog(verifiedMutationAudit.jsonlPath);
+  assert.equal(verifiedMutation.ok, true);
+
+  const missingActiveToolsAudit = new AuditLogger(config.runtimeLogsDir, "smoke_missing_active_tools");
+  await missingActiveToolsAudit.init();
+  await missingActiveToolsAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await missingActiveToolsAudit.event({ type: "prompt_assembled", prompt: "x" });
+  await missingActiveToolsAudit.event({ type: "session_resources", agents_files: [{ path: "AGENTS.md", bytes: 1 }], skills: [] });
+  const missingActiveTools = await validateAuditLog(missingActiveToolsAudit.jsonlPath);
+  assert.equal(missingActiveTools.ok, false);
+  assert.ok(missingActiveTools.findings.some((finding) => finding.code === "missing_active_tools"));
 
   const providerErrorAudit = new AuditLogger(config.runtimeLogsDir, "smoke_provider_error");
   await providerErrorAudit.init();

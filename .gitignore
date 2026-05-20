@@ -5,6 +5,7 @@
 !src/runtime_template/.pi/skills/verification/
 !src/runtime_template/.pi/skills/verification/SKILL.md
 .env
+*.DS_Store
 # Node / TypeScript runtime
 node_modules/
 
@@ -24,4 +25,5 @@ __pycache__/
 .pi/debug.log
 
 logs/
+workspaces/
 external/
