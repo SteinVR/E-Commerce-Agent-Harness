@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { isAbsolute, relative } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 export type AuditFinding = {
   severity: "P0" | "P1" | "P2" | "P3";
@@ -61,6 +61,8 @@ export async function validateAuditLog(path: string): Promise<AuditValidationRes
     }
   }
 
+  const workspace = trialWorkspace(events);
+  const skillRoots = localSkillRoots(events);
   const toolCalls = events.filter((event) => event.type === "tool_call");
   for (const event of toolCalls) {
     const tool = String(event.tool ?? "");
@@ -70,13 +72,14 @@ export async function validateAuditLog(path: string): Promise<AuditValidationRes
     const params = event.params && typeof event.params === "object" ? (event.params as Record<string, unknown>) : {};
     for (const key of ["path", "root", "from", "to"]) {
       const value = params[key];
-      if (typeof value === "string" && (value.includes("/workspaces/") || value.includes("/.pi/skills/"))) {
+      if (typeof value === "string" && isForbiddenLocalToolPath(tool, key, value, workspace, skillRoots)) {
         findings.push({ severity: "P2", code: "local_path_as_remote", message: `local workspace path passed to native ${tool}.${key}` });
       }
     }
   }
 
   const answerSucceeded = auditEventsHaveSuccessfulAnswer(events);
+  validateVerificationSkillRead(events, answerSucceeded, workspace, skillRoots, findings);
   const providerErrors = events.filter((event) => event.type === "message_end" && event.role === "assistant" && event.stopReason === "error");
   if (!answerSucceeded && providerErrors.length > 0) {
     findings.push({ severity: "P1", code: "provider_error", message: "assistant provider error occurred before answer" });
@@ -89,6 +92,43 @@ export async function validateAuditLog(path: string): Promise<AuditValidationRes
     ok: findings.every((finding) => finding.severity === "P3"),
     findings,
   };
+}
+
+function validateVerificationSkillRead(
+  events: Array<Record<string, unknown>>,
+  answerSucceeded: boolean,
+  workspace: string | undefined,
+  skillRoots: string[],
+  findings: AuditFinding[],
+): void {
+  if (!answerSucceeded || !events.some((event) => hasVerificationSkill(event))) {
+    return;
+  }
+  const answerIndex = events.findIndex((event) => isSuccessfulAnswerToolResult(event) || isSuccessfulAnswerExecutionEnd(event));
+  const beforeAnswer = answerIndex >= 0 ? events.slice(0, answerIndex) : events;
+  const verificationRead = beforeAnswer.some((event, index) => {
+    if (event.type !== "tool_call" || event.tool !== "read") {
+      return false;
+    }
+    const params = event.params && typeof event.params === "object" ? (event.params as Record<string, unknown>) : {};
+    const readsVerificationSkill =
+      typeof params.path === "string" &&
+      isAllowedLocalSkillPath(params.path, workspace, skillRoots) &&
+      params.path.includes("verification");
+    return readsVerificationSkill && beforeAnswer.slice(index + 1).some((candidate) => isSuccessfulLocalSkillReadResult(candidate));
+  });
+  if (!verificationRead) {
+    findings.push({
+      severity: "P2",
+      code: "missing_verification_skill_read",
+      message: "verification skill was available but not read before successful answer",
+    });
+  }
+}
+
+function isSuccessfulLocalSkillReadResult(event: Record<string, unknown>): boolean {
+  const details = event.details && typeof event.details === "object" ? (event.details as Record<string, unknown>) : {};
+  return event.type === "tool_result" && event.tool === "read" && event.is_error === false && details.local_skill === true;
 }
 
 export async function auditLogHasSuccessfulAnswer(path: string): Promise<boolean> {
@@ -113,8 +153,7 @@ function isSuccessfulAnswerExecutionEnd(event: Record<string, unknown>): boolean
 }
 
 function validateLoadedContext(events: Array<Record<string, unknown>>, findings: AuditFinding[]): void {
-  const trialStart = events.find((event) => event.type === "trial_start");
-  const workspace = typeof trialStart?.workspace === "string" ? trialStart.workspace : undefined;
+  const workspace = trialWorkspace(events);
   if (!workspace) {
     return;
   }
@@ -141,6 +180,52 @@ function validateLoadedContext(events: Array<Record<string, unknown>>, findings:
       }
     }
   }
+}
+
+function hasVerificationSkill(event: Record<string, unknown>): boolean {
+  if (event.type !== "session_resources") {
+    return false;
+  }
+  return resourceEntries(event.skills).some((entry) => entry.name === "verification" || (entry.file_path ?? entry.path)?.includes("verification"));
+}
+
+function localSkillRoots(events: Array<Record<string, unknown>>): string[] {
+  const roots: string[] = [];
+  for (const event of events.filter((candidate) => candidate.type === "session_resources")) {
+    for (const entry of resourceEntries(event.skills)) {
+      const path = entry.file_path ?? entry.path;
+      if (path && isAbsolute(path)) {
+        roots.push(dirname(path));
+      }
+    }
+  }
+  return [...new Set(roots.map((root) => resolve(root)))];
+}
+
+function trialWorkspace(events: Array<Record<string, unknown>>): string | undefined {
+  const trialStart = events.find((event) => event.type === "trial_start");
+  return typeof trialStart?.workspace === "string" ? trialStart.workspace : undefined;
+}
+
+function isForbiddenLocalToolPath(
+  tool: string,
+  key: string,
+  value: string,
+  workspace: string | undefined,
+  skillRoots: string[],
+): boolean {
+  if (tool === "read" && key === "path" && isAllowedLocalSkillPath(value, workspace, skillRoots)) {
+    return false;
+  }
+  return value.startsWith(".pi/skills/") || value === ".pi/skills" || value.includes("/workspaces/") || value.includes("/.pi/skills/");
+}
+
+function isAllowedLocalSkillPath(path: string, workspace: string | undefined, skillRoots: string[]): boolean {
+  const resolved = isAbsolute(path) ? resolve(path) : workspace ? resolve(workspace, path) : undefined;
+  if (!resolved) {
+    return false;
+  }
+  return skillRoots.some((root) => isWorkspacePath(resolved, root));
 }
 
 function resourceEntries(value: unknown): Array<Record<string, string>> {

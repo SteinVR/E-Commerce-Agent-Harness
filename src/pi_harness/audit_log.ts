@@ -14,6 +14,7 @@ export class AuditLogger {
   readonly runId: string;
   readonly rootDir: string;
   readonly jsonlPath: string;
+  private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(logsRoot: string, label: string) {
     const safeLabel = label.replace(/[^a-zA-Z0-9_.-]/g, "_").slice(0, 80);
@@ -28,12 +29,17 @@ export class AuditLogger {
   }
 
   async event(event: AuditEvent): Promise<void> {
-    await ensureDir(this.rootDir);
     const payload = redact({
       timestamp: new Date().toISOString(),
       ...event,
     });
-    await appendFile(this.jsonlPath, `${JSON.stringify(payload)}\n`);
+    const line = `${JSON.stringify(payload)}\n`;
+    const write = this.writeQueue.catch(() => undefined).then(async () => {
+      await ensureDir(this.rootDir);
+      await appendFile(this.jsonlPath, line);
+    });
+    this.writeQueue = write;
+    await write;
   }
 
   async saveArtifact(name: string, value: unknown): Promise<string> {
@@ -54,7 +60,9 @@ export function redact(value: unknown): unknown {
   if (value && typeof value === "object") {
     const result: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      result[key] = /(auth|token|secret|api[_-]?key|authorization)/i.test(key) ? "<redacted>" : redact(item);
+      result[key] = /(auth|token|secret|api[_-]?key|authorization|encrypted[_-]?content|thinking[_-]?signature)/i.test(key)
+        ? "<redacted>"
+        : redact(item);
     }
     return result;
   }

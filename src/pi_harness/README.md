@@ -19,7 +19,7 @@ cli.ts
 
 ## Scripts
 - `cli.ts` -- user-facing `benchmark`, `playground`, `playground-suite`, `session`, `submit`, `probe-session`, and `profile-health` commands.
-- `session_runner.ts` -- creates per-trial workspaces, starts Pi sessions, exposes native tools only, filters loaded AGENTS context to the workspace, and writes audit artifacts.
+- `session_runner.ts` -- creates per-trial workspaces, starts Pi sessions, exposes native tools plus whitelisted local skill reads, filters loaded AGENTS context to the workspace, and writes audit artifacts.
 - `bitgn_proxy_client.ts` -- typed JSONL client for the hidden Python BitGN proxy.
 - `profile_rotation.ts` -- round-robin profile selection, grouping, and auth/quota/stall failure classification.
 - `audit_log.ts` -- prompt, tool, session, and context audit writer under `logs/runtime/`.

@@ -10,6 +10,7 @@ import { buildTrialPrompt } from "../../src/pi_harness/prompt_builder.js";
 import { classifyFailure, distributeRoundRobin, ProfileRoundRobin } from "../../src/pi_harness/profile_rotation.js";
 import { projectRoot } from "../../src/pi_harness/profile_config.js";
 import { sessionSubmissionBlockers } from "../../src/pi_harness/session_submission.js";
+import { tryReadLocalSkillFile } from "../../src/pi_extensions/bitgn_trial_tools/local_skill_access.js";
 
 async function main(): Promise<void> {
   assert.deepEqual(parseProfileList("pi-1,pi-2", ["pi-1"]), ["pi-1", "pi-2"]);
@@ -24,6 +25,8 @@ async function main(): Promise<void> {
   assert.equal(classifyFailure("Encountered invalidated oauth token for user"), "auth");
   assert.equal(redact("Encountered invalidated oauth token for user"), "Encountered invalidated oauth token for user");
   assert.equal(redact("Authorization=Bearer abcdefghijklmnopqrstuvwxyz"), "Authorization=Bearer <redacted>");
+  assert.deepEqual(redact({ encrypted_content: "abc" }), { encrypted_content: "<redacted>" });
+  assert.deepEqual(redact({ thinkingSignature: "abc" }), { thinkingSignature: "<redacted>" });
 
   const prompt = buildTrialPrompt({
     instruction: "Do the task.",
@@ -33,6 +36,7 @@ async function main(): Promise<void> {
   });
   assert.match(prompt, /native BitGN tools/);
   assert.match(prompt, /context, tree, list, read, search, find, write, delete, mkdir, move, answer/);
+  assert.match(prompt, /lacks a concrete object or antecedent/);
   assert.doesNotMatch(prompt, /bitgn\s+(cat|grep|write|answer)/);
 
   const root = projectRoot();
@@ -42,14 +46,47 @@ async function main(): Promise<void> {
 
   const agents = await readFile(join(root, "src", "runtime_template", "AGENTS.md"), "utf8");
   assert.match(agents, /native Pi tools/);
+  assert.match(agents, /Deictic instructions are not solvable/);
   assert.doesNotMatch(agents, /bitgn\s+(cat|grep|write|answer)/);
 
   const config = harnessConfigFromEnv({});
+  const concurrentAudit = new AuditLogger(config.runtimeLogsDir, "smoke_concurrent");
+  await concurrentAudit.init();
+  await Promise.all(
+    Array.from({ length: 20 }, (_, index) => concurrentAudit.event({ type: "concurrent_write", index, payload: "x".repeat(1000) })),
+  );
+  const concurrentLines = (await readFile(concurrentAudit.jsonlPath, "utf8")).trim().split("\n");
+  assert.equal(concurrentLines.length, 21);
+  concurrentLines.forEach((line) => JSON.parse(line));
+
+  const runtimeWorkspace = join(root, "src", "runtime_template");
+  const runtimeSkillRoot = join(runtimeWorkspace, ".pi", "skills");
+  const runtimeVerificationSkill = join(runtimeSkillRoot, "verification", "SKILL.md");
+  const localSkill = await tryReadLocalSkillFile(runtimeVerificationSkill, {
+    workspaceRoot: runtimeWorkspace,
+    skillRoots: [runtimeSkillRoot],
+  });
+  assert.match(localSkill?.content ?? "", /Outcome decision checklist/);
+  const deniedLocal = await tryReadLocalSkillFile(join(runtimeWorkspace, "AGENTS.md"), {
+    workspaceRoot: runtimeWorkspace,
+    skillRoots: [runtimeSkillRoot],
+  });
+  assert.equal(deniedLocal, undefined);
+
+  const smokeWorkspace = join(config.workspacesRoot, "smoke");
+  const smokeSkillPath = join(smokeWorkspace, ".pi", "skills", "verification", "SKILL.md");
   const audit = new AuditLogger(config.runtimeLogsDir, "smoke");
   await audit.init();
+  await audit.event({ type: "trial_start", workspace: smokeWorkspace });
   await audit.event({ type: "prompt_assembled", prompt: "x" });
-  await audit.event({ type: "session_resources", agents_files: [{ path: "AGENTS.md", bytes: 1 }], skills: [{ name: "verification" }] });
+  await audit.event({
+    type: "session_resources",
+    agents_files: [{ path: "AGENTS.md", bytes: 1 }],
+    skills: [{ name: "verification", file_path: smokeSkillPath }],
+  });
   await audit.event({ type: "active_tools", tools: ["context", "read", "answer", "todo"] });
+  await audit.event({ type: "tool_call", tool: "read", params: { path: ".pi/skills/verification/SKILL.md" } });
+  await audit.event({ type: "tool_result", tool: "read", details: { path: smokeSkillPath, local_skill: true }, is_error: false });
   await audit.event({ type: "tool_call", tool: "answer", params: {} });
   await audit.event({ type: "tool_result", tool: "answer", is_error: false });
   await audit.event({ type: "agent_end" });

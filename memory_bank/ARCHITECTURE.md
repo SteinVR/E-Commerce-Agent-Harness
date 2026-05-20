@@ -270,4 +270,4 @@ The exact physical layout may be adjusted during W1B if Pi package discovery imp
 - **Prompt changes require measurement:** any AGENTS.md or skill edit should be followed by targeted dev runs.
 - **Compare against baseline:** preserve enough logs to compare Pi-native behavior with old Codex CLI behavior.
 - **No secret leakage:** OAuth files and BitGN API keys must never enter workspaces, logs, or git.
-- **Local docs:** `src/` and meaningful subdirectories should have README maps once created.
+- **Local docs:** `src/` and meaningful implementation subdirectories should have README maps once created. Runtime templates and generated workspaces must not receive README maps unless explicitly required by the runtime contract.

@@ -1,5 +1,9 @@
 .codex
 .pi
+!src/runtime_template/.pi/
+!src/runtime_template/.pi/skills/
+!src/runtime_template/.pi/skills/verification/
+!src/runtime_template/.pi/skills/verification/SKILL.md
 .env
 # Node / TypeScript runtime
 node_modules/
@@ -20,3 +24,4 @@ __pycache__/
 .pi/debug.log
 
 logs/
+external/

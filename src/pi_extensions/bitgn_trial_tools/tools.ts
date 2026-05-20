@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { type AuditLogger } from "../../pi_harness/audit_log.js";
 import { type BitgnProxyClient } from "../../pi_harness/bitgn_proxy_client.js";
 import { projectRoot } from "../../pi_harness/profile_config.js";
+import { tryReadLocalSkillFile, type LocalSkillAccess } from "./local_skill_access.js";
 
 export const BITGN_TOOL_NAMES = [
   "context",
@@ -25,6 +26,7 @@ export type TrialToolContext = {
   proxy: BitgnProxyClient;
   audit: AuditLogger;
   harnessUrl: string;
+  localSkillAccess: LocalSkillAccess;
 };
 
 type TextDetails = Record<string, unknown>;
@@ -120,8 +122,9 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     defineTool({
       name: "read",
       label: "BitGN Read",
-      description: "Read a remote file, optionally with numbered lines or a line range.",
-      promptSnippet: "read: read a remote file from the BitGN trial environment.",
+      description:
+        "Read a remote file, optionally with numbered lines or a line range. Also reads local skill files only when the path is under the whitelisted .pi/skills directory.",
+      promptSnippet: "read: read a remote file from the BitGN trial environment, or a whitelisted local skill file.",
       parameters: Type.Object({
         path: Type.String(),
         number: Type.Optional(Type.Boolean({ default: false })),
@@ -129,8 +132,16 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
         end_line: Type.Optional(Type.Integer({ minimum: 0, default: 0 })),
       }),
       async execute(_id, params) {
-        rejectLocalPaths(params, "path");
         return audited(ctx, "read", params, async () => {
+          const localSkill = await tryReadLocalSkillFile(params.path, ctx.localSkillAccess);
+          if (localSkill) {
+            return textResult(`read ${localSkill.path}\n${localSkill.content}`, {
+              path: localSkill.path,
+              bytes: localSkill.content.length,
+              local_skill: true,
+            });
+          }
+          rejectLocalPaths(params, "path");
           const result = await ctx.proxy.pcm<{ path: string; content: string }>("read", ctx.harnessUrl, params);
           return textResult(`read ${result.path}\n${result.content}`, { path: result.path, bytes: result.content.length });
         });
@@ -279,7 +290,13 @@ function rejectLocalPaths(params: Record<string, unknown>, ...keys: string[]): v
 
 function isLocalWorkspacePath(value: string): boolean {
   const root = projectRoot();
-  return value.startsWith(root) || value.includes("/workspaces/") || value.includes("/.pi/skills/");
+  return (
+    value.startsWith(root) ||
+    value.startsWith(".pi/skills/") ||
+    value === ".pi/skills" ||
+    value.includes("/workspaces/") ||
+    value.includes("/.pi/skills/")
+  );
 }
 
 function formatTree(result: Record<string, unknown>): string {

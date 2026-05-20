@@ -9,5 +9,6 @@
 - Testing is smoke-first: prefer per-module smoke tests and smoke E2E tests. Narrow integration tests are allowed when they add unique value. After runs, inspect runtime logs and produced results.
 - Code documentation must stay lightweight and local:
   - Write concise **docstrings**.
-  - Keep a `README.md` in `src/` and in every subdirectory inside `src/`.
-  - Each such `README.md` must contain a graph of the scripts in that directory and a detailed flat list describing those scripts.
+  - Keep a `README.md` in `src/` and in implementation subdirectories inside `src/`.
+  - Do not create `README.md` files inside generated/runtime templates such as `src/runtime_template/`, `src/runtime_template/.pi/`, or `workspaces/`; those files are copied into agent trial workspaces and can pollute runtime context.
+  - Each implementation README must contain a graph of the scripts in that directory and a detailed flat list describing those scripts.

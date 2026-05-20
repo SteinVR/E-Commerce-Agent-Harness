@@ -95,8 +95,14 @@ export async function runTrialSession(options: {
     });
     await resourceLoader.reload();
 
+    const localSkillRoot = join(workspace.path, ".pi", "skills");
     const customTools = [
-      ...createBitgnTrialTools({ proxy, audit, harnessUrl: trial.harness_url }),
+      ...createBitgnTrialTools({
+        proxy,
+        audit,
+        harnessUrl: trial.harness_url,
+        localSkillAccess: { workspaceRoot: workspace.path, skillRoots: [localSkillRoot] },
+      }),
       createTodoTool(audit),
     ];
     const toolNames = customTools.map((tool) => tool.name);
@@ -238,37 +244,74 @@ async function auditSessionEvent(audit: AuditLogger, event: AgentSessionEvent): 
     case "agent_end":
     case "turn_start":
     case "turn_end":
+    case "message_start":
     case "tool_execution_start":
+    case "tool_execution_update":
     case "tool_execution_end":
     case "auto_retry_start":
     case "auto_retry_end":
       await audit.event({ type: event.type, ...eventSummary(event) });
       break;
+    case "message_update":
+      await audit.event({
+        type: "message_update",
+        message: messageProgressSummary(event.message),
+        assistantMessageEvent: compactAssistantMessageEvent(event.assistantMessageEvent),
+      });
+      break;
     case "message_end":
-      await audit.event({ type: "message_end", ...messageSummary(event.message) });
+      await audit.event({ type: "message_end", ...messageSummary(event.message), event: toJsonValue(event) });
       break;
     default:
+      await audit.event({ type: event.type, event: toJsonValue(event) });
       break;
   }
 }
 
 function eventSummary(event: AgentSessionEvent): Record<string, unknown> {
   if (event.type === "tool_execution_start") {
-    return { toolName: event.toolName, toolCallId: event.toolCallId, args: event.args };
+    return { toolName: event.toolName, toolCallId: event.toolCallId, args: toJsonValue(event.args), event: toJsonValue(event) };
+  }
+  if (event.type === "tool_execution_update") {
+    return {
+      toolName: event.toolName,
+      toolCallId: event.toolCallId,
+      args: toJsonValue(event.args),
+      partialResult: toJsonValue(event.partialResult),
+      event: toJsonValue(event),
+    };
   }
   if (event.type === "tool_execution_end") {
-    return { toolName: event.toolName, toolCallId: event.toolCallId, isError: event.isError };
+    return {
+      toolName: event.toolName,
+      toolCallId: event.toolCallId,
+      result: toJsonValue(event.result),
+      isError: event.isError,
+      event: toJsonValue(event),
+    };
   }
   if (event.type === "turn_start") {
-    return { turnIndex: "turnIndex" in event ? event.turnIndex : undefined };
+    return { turnIndex: "turnIndex" in event ? event.turnIndex : undefined, event: toJsonValue(event) };
   }
   if (event.type === "turn_end") {
     return {
       turnIndex: "turnIndex" in event ? event.turnIndex : undefined,
-      toolResults: event.toolResults.length,
+      message: messageSummary(event.message),
+      toolResultsCount: event.toolResults.length,
+      toolResults: toJsonValue(event.toolResults),
+      event: toJsonValue(event),
     };
   }
-  return {};
+  if (event.type === "message_start") {
+    return {
+      message: messageSummary(event.message),
+      event: toJsonValue(event),
+    };
+  }
+  if (event.type === "agent_end") {
+    return { messages: toJsonValue(event.messages), event: toJsonValue(event) };
+  }
+  return { event: toJsonValue(event) };
 }
 
 function messageSummary(message: unknown): Record<string, unknown> {
@@ -277,8 +320,34 @@ function messageSummary(message: unknown): Record<string, unknown> {
     role: typeof record.role === "string" ? record.role : undefined,
     stopReason: typeof record.stopReason === "string" ? record.stopReason : undefined,
     errorMessage: typeof record.errorMessage === "string" ? record.errorMessage : undefined,
-    content_text: extractText(record.content).slice(0, 4000),
+    content_text: extractText(record.content),
+    raw_message: toJsonValue(message),
     diagnostics: summarizeDiagnostics(record.diagnostics),
+  };
+}
+
+function messageProgressSummary(message: unknown): Record<string, unknown> {
+  const record = asRecord(message);
+  return {
+    role: typeof record.role === "string" ? record.role : undefined,
+    stopReason: typeof record.stopReason === "string" ? record.stopReason : undefined,
+    errorMessage: typeof record.errorMessage === "string" ? record.errorMessage : undefined,
+    content_text_length: extractText(record.content).length,
+    diagnostics: summarizeDiagnostics(record.diagnostics),
+  };
+}
+
+function compactAssistantMessageEvent(value: unknown): Record<string, unknown> {
+  const record = asRecord(value);
+  const partial = asRecord(record.partial);
+  return {
+    type: record.type,
+    contentIndex: record.contentIndex,
+    delta: typeof record.delta === "string" ? record.delta : undefined,
+    toolCallId: record.toolCallId,
+    toolName: record.toolName,
+    args: toJsonValue(record.args),
+    partial: Object.keys(partial).length > 0 ? messageProgressSummary(partial) : undefined,
   };
 }
 
@@ -333,6 +402,29 @@ function extractText(value: unknown): string {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+function toJsonValue(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  if (value instanceof Error) {
+    return { name: value.name, message: value.message, stack: value.stack };
+  }
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => toJsonValue(item, seen));
+  }
+  const record: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item !== "function") {
+      record[key] = toJsonValue(item, seen);
+    }
+  }
+  return record;
 }
 
 function isPathWithin(path: string, parent: string): boolean {

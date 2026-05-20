@@ -1,6 +1,6 @@
-Work in a simple loop. First, understand what kind of task this is and load the relevant workflow skill with minimal sufficient context. Then break the work into concrete todo items, do the work, and finish with a self-review before handoff.
+Work in a simple loop. Break the work into concrete todo items, do the work, and finish with a self-review before handoff.
 
-Task framing -> load workflow skill -> plan todo items -> delegate or execute -> self-review -> handoff
+Task framing -> load workflow skill (if relevant) -> plan todo items -> delegate or execute -> self-review -> handoff
 
 ## Workflow
 - Core loop: investigate -> plan -> implement -> verify.
