@@ -40,11 +40,22 @@ Primary success target: score above `40/43` on `bitgn/pac1-dev`.
 
 ### Philosophy
 
-- Keep the agent simple and instruction-driven until the dev benchmark is beaten.
-- Make the BitGN runtime feel like the agent's native tool surface.
-- Hide protocol/proxy mechanics below the tool boundary.
-- Preserve a comparable single-file AGENTS.md baseline before splitting it into category skills.
+BitGN-PI optimizes the Pi harness for the competition environment. The goal is maximum practical convenience for the agent when working inside that environment.
+
+- Make the agent live as natively as possible in the competition environment.
+- Keep harness mechanics outside the agent's task environment.
+- Preserve the proven BitGN-Competition behavioral baseline before splitting it into skills.
 - Prefer a working dev-benchmark loop over premature prod optimization.
+
+#### Decisions
+
+1. **Separate task plane and harness plane.** Task data, task files, task actions, and task capabilities belong to the task plane. Skills, policy, audit, gates, orchestration, and scoring support belong to the harness plane. A single tool or path namespace must not mix both planes.
+2. **Expose a clean competition-shaped task environment.** The agent's task environment must not contain agent-visible facade, proxy, or compatibility layers. Harness implementation details may exist below the runtime boundary, but they must not become part of the agent's conceptual task environment.
+3. **Skills are a harness mechanism.** Skill files are not task data and must not be loaded through task-data tools. Skill loading, skill manifests, skill audit, and skill versioning are owned by the harness plane.
+4. **Use lazy, agent-directed skill loading.** The agent receives a compact skill manifest with names, descriptions, and use conditions. It loads a skill only when the skill becomes relevant to the current task phase or domain.
+5. **Do not preload unrelated domain skills.** Domain skills such as mail, calendar, CRM, or workflow instructions must not be injected into every task by default. Broad procedural skills may be available, but full skill bodies are loaded at the point of need.
+6. **Outcome decision is a point-of-need skill.** Outcome decision instructions remain a skill and are loaded when the agent reaches the decision point. They are not injected wholesale into the first turn.
+7. **Enforce procedural correctness with hooks and gates.** Rules such as outcome-before-mutation must be enforced by harness runtime hooks around tool calls, mutation permissions, outcome declarations, and final answer validation, not only by AGENTS.md text.
 
 ---
 

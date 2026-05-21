@@ -17,9 +17,12 @@ Task framing -> load workflow skill (if relevant) -> plan todo items -> delegate
 
 ## Project map
 - `memory_bank/` -- architecture source of truth, state, and task board.
+- `docs/competition/` -- competition documentation and rules.
+- `docs/pi_agents/` -- documentation for PI agents.
 - `src/` -- implementation.
 - `tests/` -- tests.
 - `logs/` -- for project runtime logs
+
 
 ## Question conventions
 - If the request appears to be missing details, constraints, or decisions that can change the work, raise a question before proceeding. Do not silently fill critical gaps.

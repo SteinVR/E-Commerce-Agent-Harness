@@ -25,6 +25,7 @@
 | 2026-05-18 | Stored profile status is not sufficient live-auth proof: `pi-2` returned usage-limit/quota errors and `pi-3` returned invalidated OAuth token errors. | High | Partially resolved |
 | 2026-05-19 | Direct minimal Pi live check confirms `pi-2` responds successfully and `pi-3` fails with invalidated OAuth token. | High | Retired |
 | 2026-05-19 | User confirmed `pi-3` will not be restored; active harness defaults and docs now use `pi-2` only. | High | Accepted |
+| 2026-05-20 | Runtime architecture principles fixed: separate task/harness planes, harness-owned lazy skills, hook-enforced procedural gates, and no agent-visible facade/proxy layer. | High | Accepted |
 
 ---
 
@@ -61,3 +62,4 @@ Kickoff decisions:
 - Direct live profile check on `2026-05-19`: `pi-2` returned `OK`; `pi-3` returned `Your authentication token has been invalidated. Please try signing in again.`
 - Active profile policy as of `2026-05-19`: `pi-3` is retired; runs should use only `pi-2`.
 - `--require-healthy-profiles` preflight blocks expensive runs while recent health is bad; current short-window health has no recent audit evidence until the next playground/session run.
+- Runtime architecture principles as of `2026-05-20`: see `memory_bank/ARCHITECTURE.md` section "Philosophy / Decisions" before changing skills, task environment, proxies, or mutation/outcome gates.

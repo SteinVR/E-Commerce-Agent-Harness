@@ -1,0 +1,61 @@
+# Skills, Prompts, Packages
+
+## Зона ответственности
+
+Этот файл отвечает за Pi skills, prompt templates и packages. Для BitGN-PI это в первую очередь runtime instruction layer: `AGENTS.md`, inherited `verification` skill и запрет случайной загрузки внешних ресурсов.
+
+Raw upstream: [skills.md](upstream/skills.md), [prompt-templates.md](upstream/prompt-templates.md), [packages.md](upstream/packages.md), [settings.md](upstream/settings.md).
+
+## Skills
+
+Upstream Pi skills -- директории с `SKILL.md`, metadata и вспомогательными файлами. Они могут грузиться из project/global locations.
+
+В BitGN trial runner разрешена только workspace-local skill surface:
+
+```typescript
+additionalSkillPaths: [join(workspace.path, ".pi", "skills")],
+skillsOverride: (base) => ({
+  skills: base.skills.filter((skill) => isPathWithin(skill.filePath, workspace.path)),
+  diagnostics: base.diagnostics,
+}),
+```
+
+Это защищает benchmark run от глобальных пользовательских skills и от root-project skills, которые не должны попадать в simulated task context.
+
+## Runtime template
+
+Источник agent-visible инструкций:
+
+- `src/runtime_template/AGENTS.md`;
+- `src/runtime_template/.pi/skills/verification/SKILL.md`;
+- user prompt, собранный в `src/pi_harness/prompt_builder.ts`.
+
+`src/AGENTS.md` прямо запрещает создавать README внутри generated/runtime templates без нужды. Причина практичная: эти файлы копируются в trial workspace и могут загрязнить context.
+
+## Prompt templates
+
+Pi умеет расширять prompt templates из `.pi/prompts` и global prompt dirs. Trial runner отправляет task prompt с `expandPromptTemplates: false`, поэтому task text не может случайно стать командой template expansion.
+
+Если появится идея использовать prompt templates для benchmark tasks, это слабое направление. Для reproducible harness лучше держать prompt assembly в `prompt_builder.ts` и runtime template files, потому что их проще аудировать.
+
+## Packages
+
+Pi packages могут поставлять extensions, skills, prompts и themes из npm/git/local paths. Для обычного Pi это удобный distribution layer.
+
+Для BitGN trial execution packages не должны попадать в solver context автоматически. Если нужен package, его надо разложить в runtime template или явно подключить в `DefaultResourceLoader`, затем доказать в audit, что загрузились только expected files.
+
+## При изменении AGENTS/skills
+
+Проверяй:
+
+- `session_resources` в audit содержит только workspace paths;
+- `system_prompt_<task>.json` не содержит project-root `AGENTS.md`;
+- agent-visible instructions не упоминают shell/local file tools как способ работать с BitGN task data;
+- verification skill можно прочитать через whitelisted skill read.
+
+## Связи
+
+- [02_sessions_runtime_context.md](02_sessions_runtime_context.md)
+- [03_sdk_embedding_session_runner.md](03_sdk_embedding_session_runner.md)
+- [08_bitgn_pi_integration_notes.md](08_bitgn_pi_integration_notes.md)
+

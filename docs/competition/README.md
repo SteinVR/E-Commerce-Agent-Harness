@@ -9,7 +9,10 @@ This index lists all files in this challenge folder.
 - [05_trustworthiness_rubric.md](05_trustworthiness_rubric.md)
 - [06_inference_eval_codex_cli_guide.md](06_inference_eval_codex_cli_guide.md)
 - [07_codex_exec_manual.md](07_codex_exec_manual.md)
-- [AGENTS.MD](AGENTS.MD)
+- [08_warmup_task_analysis.md](08_warmup_task_analysis.md)
+- [09_final_predictions_and_agent_rules.md](09_final_predictions_and_agent_rules.md)
+- [10_prod_task_analysis.md](10_prod_task_analysis.md)
+- [pi_agents/README.md](pi_agents/README.md)
 - [faq.md](faq.md)
 - [handbook.md](handbook.md)
 
@@ -21,5 +24,9 @@ This index lists all files in this challenge folder.
 - `05_trustworthiness_rubric.md` — Human-readable definition of “trustworthy” and examples.
 - `06_inference_eval_codex_cli_guide.md` — Detailed practical guide: two API contours, inference/evaluation flow, and Codex CLI integration (interactive/non-interactive, reviewer loop).
 - `07_codex_exec_manual.md` — Standalone reference for `codex exec` non-interactive mode: flags, JSONL output, sandbox, skills, subagents, rules, hooks, CI patterns.
+- `08_warmup_task_analysis.md` — Warmup task taxonomy, template patterns, and agent behavior notes.
+- `09_final_predictions_and_agent_rules.md` — Final prediction notes and agent rule refinements.
+- `10_prod_task_analysis.md` — Production task taxonomy, risk areas, and agent failure modes.
+- `pi_agents/` — Linked local documentation for Pi Coding Agent: upstream snapshot, SDK/session runner notes, custom tools, profile/auth, model/provider settings, and BitGN-PI integration rules.
 - `handbook.md` — Canonical “single-source-of-truth” for the entire challenge.
 - `faq.md` — Short homepage FAQ derived from the handbook.
