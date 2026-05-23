@@ -2,7 +2,7 @@
 
 ## Зона ответственности
 
-Этот файл отвечает за Pi skills, prompt templates и packages. Для BitGN-PI это в первую очередь runtime instruction layer: `AGENTS.md`, inherited `verification` skill и запрет случайной загрузки внешних ресурсов.
+Этот файл отвечает за Pi skills, prompt templates и packages. Для BitGN-PI это в первую очередь runtime instruction layer: `AGENTS.md`, harness-owned split skills и запрет случайной загрузки внешних ресурсов.
 
 Raw upstream: [skills.md](upstream/skills.md), [prompt-templates.md](upstream/prompt-templates.md), [packages.md](upstream/packages.md), [settings.md](upstream/settings.md).
 
@@ -10,24 +10,23 @@ Raw upstream: [skills.md](upstream/skills.md), [prompt-templates.md](upstream/pr
 
 Upstream Pi skills -- директории с `SKILL.md`, metadata и вспомогательными файлами. Они могут грузиться из project/global locations.
 
-В BitGN trial runner разрешена только workspace-local skill surface:
+В BitGN trial runner Pi-native skill discovery отключен для solver session. Skills принадлежат harness plane и грузятся через отдельный `load_skill` tool из manifest.
 
 ```typescript
-additionalSkillPaths: [join(workspace.path, ".pi", "skills")],
-skillsOverride: (base) => ({
-  skills: base.skills.filter((skill) => isPathWithin(skill.filePath, workspace.path)),
-  diagnostics: base.diagnostics,
-}),
+noSkills: true,
+skillsOverride: (base) => ({ skills: [], diagnostics: base.diagnostics }),
+customTools: [createLoadSkillTool(skillRegistry, audit), ...taskTools],
 ```
 
-Это защищает benchmark run от глобальных пользовательских skills и от root-project skills, которые не должны попадать в simulated task context.
+Это защищает benchmark run от глобальных пользовательских skills, root-project skills и чтения skill-файлов как task data. Поведение сохраняет главное свойство Codex CLI Harness: progressive disclosure, где в prompt попадает compact manifest, а полное тело skill подгружается только по запросу агента.
 
 ## Runtime template
 
 Источник agent-visible инструкций:
 
 - `src/runtime_template/AGENTS.md`;
-- `src/runtime_template/.pi/skills/verification/SKILL.md`;
+- `src/pi_harness/skills/self-review-gate/SKILL.md`;
+- `src/pi_harness/skills/outcome-decision-checklist/SKILL.md`;
 - user prompt, собранный в `src/pi_harness/prompt_builder.ts`.
 
 `src/AGENTS.md` прямо запрещает создавать README внутри generated/runtime templates без нужды. Причина практичная: эти файлы копируются в trial workspace и могут загрязнить context.
@@ -51,11 +50,12 @@ Pi packages могут поставлять extensions, skills, prompts и theme
 - `session_resources` в audit содержит только workspace paths;
 - `system_prompt_<task>.json` не содержит project-root `AGENTS.md`;
 - agent-visible instructions не упоминают shell/local file tools как способ работать с BitGN task data;
-- verification skill можно прочитать через whitelisted skill read.
+- harness skill manifest содержит `self-review-gate` и `outcome-decision-checklist`;
+- skill bodies грузятся через `load_skill`, а не через task `read`;
+- task `read` не может прочитать skill paths.
 
 ## Связи
 
 - [02_sessions_runtime_context.md](02_sessions_runtime_context.md)
 - [03_sdk_embedding_session_runner.md](03_sdk_embedding_session_runner.md)
 - [08_bitgn_pi_integration_notes.md](08_bitgn_pi_integration_notes.md)
-

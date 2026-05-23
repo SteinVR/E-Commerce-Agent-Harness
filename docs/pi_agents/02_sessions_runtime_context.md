@@ -21,8 +21,9 @@ SessionManager.create(workspace.path, profileSessionsDir(profileId))
 Каждый trial получает workspace, собранный из `src/runtime_template/`. В этот workspace попадают:
 
 - runtime `AGENTS.md`;
-- whitelisted `.pi/skills`, сейчас ключевой skill -- `verification`;
 - task prompt, собранный harness-ом и отправленный в session.
+
+Skills не копируются в workspace. Harness публикует compact skill manifest в system prompt и отдает полное тело skill через `load_skill`.
 
 Workspace удаляется после trial, но audit artifacts и workspace snapshots сохраняются в `logs/runtime/`.
 
@@ -32,14 +33,15 @@ Workspace удаляется после trial, но audit artifacts и workspace
 
 - `cwd: workspace.path`;
 - `agentDir: profileRoot(profileId)`;
-- `additionalSkillPaths: [workspace/.pi/skills]`;
-- `agentsFilesOverride` оставляет только AGENTS-файлы внутри workspace;
-- `skillsOverride` оставляет только skills внутри workspace;
+- `noContextFiles: true`;
+- `noSkills: true`;
+- `agentsFilesOverride` убирает auto-loaded AGENTS files;
+- `skillsOverride` убирает Pi-discovered skills;
 - `noExtensions: true`;
 - `noPromptTemplates: true`;
 - `noThemes: true`.
 
-Это ключевая security boundary. Если убрать эти фильтры, trial-agent может получить project-root `AGENTS.md`, глобальные пользовательские skills/extensions или другие инструкции, которых BitGN task не должен видеть.
+Это ключевая security boundary. Если убрать эти фильтры, trial-agent может получить project-root `AGENTS.md`, глобальные пользовательские skills/extensions или другие инструкции, которых BitGN task не должен видеть. Harness-owned skills подключаются отдельно через `src/pi_harness/skill_registry.ts`.
 
 ## Compaction
 
@@ -72,4 +74,3 @@ Upstream Pi поддерживает manual/threshold/overflow compaction и bra
 - [05_skills_prompts_packages.md](05_skills_prompts_packages.md)
 - [07_events_rpc_json_logs.md](07_events_rpc_json_logs.md)
 - [08_bitgn_pi_integration_notes.md](08_bitgn_pi_integration_notes.md)
-

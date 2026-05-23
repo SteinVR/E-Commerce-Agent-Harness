@@ -46,28 +46,30 @@ defineTool({
 
 Правило: `description`, `promptSnippet` и `promptGuidelines` -- часть поведения агента, а не косметика. При изменении инструмента обновляй все три, иначе prompt и implementation расходятся.
 
-## Native BitGN tools
+## Solver-Facing Tools
 
 Текущий solver-facing набор:
 
 - `context` -- canonical runtime time/context;
-- `tree`, `list`, `read`, `search`, `find` -- remote inspection;
-- `write`, `delete`, `mkdir`, `move` -- remote mutation;
+- `tree`, `list`, `read`, `search`, `find` -- task workspace inspection;
+- `write`, `delete`, `mkdir`, `move` -- task workspace mutation;
+- `outcome` -- records the procedural outcome decision before mutation;
 - `answer` -- единственный успешный completion path;
-- `todo` -- internal todo, не мутирует remote task files.
+- `load_skill` -- loads harness-owned skill bodies from the compact available-skills manifest;
+- `todo` -- internal todo, не мутирует task files.
 
-Эти имена намеренно похожи на file tools, но они обращаются к remote BitGN PCM runtime через hidden Python proxy. Агент не должен видеть `bitgn` CLI wrapper и не должен получать обычные Pi `bash/read/write` для task data.
+Эти имена намеренно похожи на file tools, но агент видит их как task workspace tools. Агент не должен видеть `bitgn` CLI wrapper и не должен получать обычные Pi `bash/read/write` для task data.
 
 ## Local path guard
 
-BitGN tools должны отвергать local workspace paths. Сейчас guard блокирует:
+Task workspace tools должны отвергать harness/local paths. Сейчас guard блокирует:
 
 - project root paths;
 - `.pi/skills`;
-- `workspaces/`;
-- вложенные `.pi/skills/`.
+- `/.pi/skills`;
+- вложенные `.pi/skills/` segments.
 
-Исключение: `read` может читать whitelisted local skill files через `tryReadLocalSkillFile`, чтобы agent мог открыть runtime skill instructions. Это узкое исключение, не общий local filesystem read.
+Guard не блокирует обычные task paths только из-за сегмента `workspaces`, например `/data/workspaces/report.txt` допустим. Исключений для skill files больше нет. Skills загружаются только через harness-plane `load_skill`.
 
 ## Checklist для нового solver-facing tool
 
@@ -86,4 +88,3 @@ BitGN tools должны отвергать local workspace paths. Сейчас 
 - [03_sdk_embedding_session_runner.md](03_sdk_embedding_session_runner.md)
 - [07_events_rpc_json_logs.md](07_events_rpc_json_logs.md)
 - [08_bitgn_pi_integration_notes.md](08_bitgn_pi_integration_notes.md)
-
