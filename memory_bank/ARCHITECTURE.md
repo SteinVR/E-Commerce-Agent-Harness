@@ -4,7 +4,7 @@
 
 ---
 
-## 0. Original Intent
+## 0. User Intent
 
 ```text
 # About
@@ -23,9 +23,6 @@ BitGN-Competition основан на Codex CLI Harness, данный проек
 - Инструмент TODO для агента.
 - Отдельная среда - директория для работы агента, обновляемая каждую новую задачу.
 - Авторизация через oAuth ChatGPT для использования моделей по подписке. А так же механизм нескольких профилей - аналогично тому, что было в BitGN-Competition.
-
-Отличия от BitGN-Competition:
-- Сделать явное, нормальное прокси заместо вызова команд через cli wrappers bitgn -- чтобы агент наиболее нативно принадлежал среде соревнования и решал задачи без лишнего friction.
 ```
 
 ---
@@ -34,7 +31,7 @@ BitGN-Competition основан на Codex CLI Harness, данный проек
 
 BitGN-PI is a Pi Coding Agent based harness for solving BitGN PAC tasks on `bitgn/pac1-dev`.
 
-The project inherits the proven behavioral layer from `BitGN-Competition`: the agent AGENTS.md logic, verification skill, per-trial workspace isolation, ChatGPT OAuth profile rotation, and run logging. The major architectural change is the runtime interface: the agent must not solve tasks through a shell-visible `bitgn` CLI wrapper. The BitGN runtime must be exposed as native Pi tools with the same semantic operations as the competition environment.
+The project inherits the proven behavioral layer from `BitGN-Competition`: the agent AGENTS.md logic, verification skill, per-trial workspace isolation, ChatGPT OAuth profile rotation, and run logging. The major architectural target is the agent-facing runtime interface: the solver must see a competition-shaped task workspace, not BitGN transport details, proxy mechanics, remote/local explanations, or a shell-visible `bitgn` CLI wrapper.
 
 Primary success target: score above `40/43` on `bitgn/pac1-dev`.
 
@@ -49,13 +46,31 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 
 #### Decisions
 
-1. **Separate task plane and harness plane.** Task data, task files, task actions, and task capabilities belong to the task plane. Skills, policy, audit, gates, orchestration, and scoring support belong to the harness plane. A single tool or path namespace must not mix both planes.
-2. **Expose a clean competition-shaped task environment.** The agent's task environment must not contain agent-visible facade, proxy, or compatibility layers. Harness implementation details may exist below the runtime boundary, but they must not become part of the agent's conceptual task environment.
-3. **Skills are a harness mechanism.** Skill files are not task data and must not be loaded through task-data tools. Skill loading, skill manifests, skill audit, and skill versioning are owned by the harness plane.
-4. **Use lazy, agent-directed skill loading.** The agent receives a compact skill manifest with names, descriptions, and use conditions. It loads a skill only when the skill becomes relevant to the current task phase or domain.
-5. **Do not preload unrelated domain skills.** Domain skills such as mail, calendar, CRM, or workflow instructions must not be injected into every task by default. Broad procedural skills may be available, but full skill bodies are loaded at the point of need.
-6. **Outcome decision is a point-of-need skill.** Outcome decision instructions remain a skill and are loaded when the agent reaches the decision point. They are not injected wholesale into the first turn.
-7. **Enforce procedural correctness with hooks and gates.** Rules such as outcome-before-mutation must be enforced by harness runtime hooks around tool calls, mutation permissions, outcome declarations, and final answer validation, not only by AGENTS.md text.
+- Separate task plane and harness plane.
+- Hide harness mechanics from the task environment.
+- Keep skills harness-owned, not task data.
+- Load skills lazily from a compact manifest.
+- Do not preload unrelated domain skills.
+- Load outcome decision at the point of need.
+- Enforce procedural rules with runtime hooks and gates.
+
+#### Native Environment
+
+- The agent-facing model is a task workspace.
+- Do not expose BitGN transport, proxy, or remote/local mechanics to the solver.
+- Put competition-critical harness instructions in the Pi Harness system prompt, not the runtime AGENTS.md.
+- Keep trial AGENTS.md authoritative for task-specific environment rules.
+- Make the Pi Harness system prompt competition-specific, not generic Pi coding-assistant text.
+- Present tools compactly by plane: task workspace tools, harness tools, and skills.
+- Defer CodeAct; task side effects must still go through task workspace tools.
+
+#### Parallelism
+
+- Concurrency is session-based, not profile-based.
+- One healthy primary profile may run many concurrent task sessions.
+- Default concurrency is `5` sessions and must be configurable by CLI flag.
+- Standby profiles stay queued and take over when the primary profile hits quota/auth limits.
+- Profile count must not cap normal session parallelism.
 
 ---
 
@@ -77,14 +92,15 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 3. Harness starts a BitGN trial through the BitGN Harness API.
 4. Harness creates a fresh task workspace from the runtime template.
 5. Harness starts a Pi agent session with:
-   - inherited AGENTS.md behavioral baseline adapted to native tools,
-   - inherited `verification` skill,
-   - native BitGN trial tools,
-   - internal todo tool,
+   - competition-specific Pi Harness system prompt,
+   - compact task workspace tool surface,
+   - harness-owned skills,
+   - harness tools such as internal todo,
    - no local shell/file tools for task data.
 6. Agent solves the task using native trial tools and must finish through the native `answer` tool.
 7. Harness ends the trial and writes logs.
-8. User runs full `bitgn/pac1-dev` sessions, studies failed tasks, and updates prompt/skills/tooling.
+8. Session orchestration runs configured parallel sessions through the primary healthy profile and uses standby profiles for quota/auth failover.
+9. User runs full `bitgn/pac1-dev` sessions, studies failed tasks, and updates prompt/skills/tooling.
 
 ---
 
@@ -105,9 +121,9 @@ Rewriting BitGN protocol bindings in TypeScript is deferred until the dev loop w
 
 ---
 
-## 5. Native Trial Tool Surface
+## 5. Native Environment Tool Surface
 
-The trial-solving agent sees a BitGN-native tool surface, not `bitgn <command>` strings.
+The trial-solving agent sees task workspace tools, not transport details, proxy mechanics, or `bitgn <command>` strings.
 
 ### Tool Names
 
@@ -116,24 +132,25 @@ The initial PCM tool surface is:
 | Tool | Purpose |
 |------|---------|
 | `context` | Return canonical runtime time/context. |
-| `tree` | Return a remote directory tree. |
-| `list` | List a remote directory. |
-| `read` | Read a remote file, optionally numbered or ranged. |
-| `search` | Search remote files by regex/pattern. |
-| `find` | Find remote files/directories by name/type. |
-| `write` | Write a remote file. |
-| `delete` | Delete a remote file. |
-| `mkdir` | Create a remote directory. |
-| `move` | Move or rename a remote path. |
+| `tree` | Return a task workspace directory tree. |
+| `list` | List a task workspace directory. |
+| `read` | Read a task workspace file, optionally numbered or ranged. |
+| `search` | Search task workspace files by regex/pattern. |
+| `find` | Find task workspace files/directories by name/type. |
+| `write` | Write a task workspace file. |
+| `delete` | Delete a task workspace file. |
+| `mkdir` | Create a task workspace directory. |
+| `move` | Move or rename a task workspace path. |
 | `answer` | Submit final task answer, outcome, and refs. |
 
 These names intentionally overlap with familiar file-operation verbs. The trial agent should not receive Pi built-in `read`, `write`, `grep`, `find`, `ls`, or `bash` for solving BitGN tasks, because those would target the local workspace and recreate the old "local vs remote" confusion.
 
 ### Tool Boundary Rules
 
-- Agent-facing tools are Pi custom tools.
+- Agent-facing task tools operate on the task workspace.
 - BitGN API clients, auth, retries, and transport live below the tool boundary.
 - No agent-visible shell command named `bitgn` is part of the solution path.
+- Agent-facing prompts must not explain proxy, transport, remote/local mechanics, or local skill-file exceptions.
 - Tool results should be formatted for direct reasoning, but details should retain structured data for logs.
 - Unsupported runtime operations return explicit tool errors rather than silently falling back.
 - `answer` is the only successful completion path for a trial.
