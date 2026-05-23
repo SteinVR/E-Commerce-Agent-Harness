@@ -6,11 +6,20 @@ import { formatRuntimeLog } from "../shared/logging.js";
 import { AuditLogger } from "./audit_log.js";
 import { BitgnProxyClient, type TrialInfo, type TrialResult } from "./bitgn_proxy_client.js";
 import { harnessConfigFromEnv, type HarnessConfig } from "./config.js";
-import { classifyFailure, distributeRoundRobin, isRedispatchableFailure, profileHasAuth, ProfileRoundRobin } from "./profile_rotation.js";
+import { classifyFailure, isRedispatchableFailure, profileHasAuth, ProfileRoundRobin, type FailureClass } from "./profile_rotation.js";
 import { type ProfileId, assertProfileId } from "./profile_config.js";
 import { runTrialSession, type TrialRunOutcome } from "./session_runner.js";
 import { assertSessionSubmittable } from "./session_submission.js";
 import { auditEventsHaveSuccessfulAnswer, auditLogHasSuccessfulSideEffect } from "./audit_validator.js";
+import {
+  parseSchedulerParallelOption,
+  runScheduledJobs,
+  type ScheduledJob,
+  type ScheduledJobFinal,
+  type SchedulerAttemptAttribution,
+  type SchedulerEvent,
+  type SchedulerJobResult,
+} from "./session_scheduler.js";
 
 type Command = "benchmark" | "playground" | "playground-suite" | "session" | "submit" | "probe-session" | "profile-health";
 
@@ -19,6 +28,9 @@ type ScoredTrialOutcome = TrialRunOutcome & {
   scoreAvailable: boolean;
   scoreDetail: string[];
   state: number;
+  attempt?: number;
+  retryReasons?: string[];
+  profileAttempts?: SchedulerAttemptAttribution[];
 };
 
 type ParsedArgs = {
@@ -143,7 +155,7 @@ async function runPlaygroundTaskWithRetries(
 
 async function cmdPlaygroundSuite(config: HarnessConfig, args: ParsedArgs): Promise<void> {
   await requireHealthyProfiles(config, args);
-  const parallel = parseParallel(args, config.parallelProfileGroups.length);
+  const parallel = parseSchedulerParallelOption(args.options.parallel);
   const suiteName = optionalStringOption(args, "run-name") ?? `playground-suite-${new Date().toISOString().replace(/[:.]/g, "-")}`;
   const taskFilter = new Set(args.positionals);
 
@@ -155,19 +167,26 @@ async function cmdPlaygroundSuite(config: HarnessConfig, args: ParsedArgs): Prom
       throw new Error(`unknown task id(s): ${missing.join(",")}`);
     }
     const taskIds = taskFilter.size > 0 ? benchmarkTaskIds.filter((taskId) => taskFilter.has(taskId)) : benchmarkTaskIds;
-    const groupCount = Math.max(1, Math.min(parallel, config.parallelProfileGroups.length, taskIds.length || 1));
-    const groups = distributeRoundRobin(taskIds, groupCount);
+    const schedulerEvents: SchedulerEvent[] = [];
     const reportId = `playground_${safeIdentifier(suiteName)}_${Date.now()}`;
     console.log(`playground_suite: ${suiteName}`);
     console.log(`benchmark_id: ${benchmark.benchmark_id}`);
     console.log(`task_count: ${taskIds.length}`);
-    console.log(`parallel_groups: ${groupCount}`);
+    console.log(`parallel_sessions: ${Math.max(1, Math.min(parallel, taskIds.length || 1))}`);
 
-    const outcomes = (
-      await Promise.all(groups.map((taskGroup, groupIndex) => runPlaygroundSuiteGroup(config, suiteName, groupIndex, taskGroup)))
-    ).flat();
+    const jobs = taskIds.map((taskId) => createPlaygroundSuiteJob(config, suiteName, taskId));
+    const finals = await runScheduledJobs({
+      jobs,
+      profiles: config.profiles,
+      parallel,
+      maxAttempts: config.maxRetries,
+      onEvent: (event) => {
+        schedulerEvents.push(event);
+      },
+    });
+    const outcomes = scoredOutcomesFromFinals(finals);
 
-    await writeOutcomeReport(config, reportId, suiteName, "playground-suite", outcomes);
+    await writeOutcomeReport(config, reportId, suiteName, "playground-suite", outcomes, schedulerEvents);
     console.log(formatScoreSummary(outcomes));
   });
 }
@@ -177,112 +196,145 @@ async function cmdSession(config: HarnessConfig, args: ParsedArgs): Promise<void
     throw new Error("BITGN_API_KEY is required for session mode");
   }
   await requireHealthyProfiles(config, args);
-  const parallel = Number(args.options.parallel ?? "2");
+  const parallel = parseSchedulerParallelOption(args.options.parallel);
   const runName = stringOption(args, "run-name");
   if (args.positionals.length > 0) {
     throw new Error("session task filters are not supported because filtered runs would be submitted incomplete; use playground-suite for task filters");
   }
-  const groupCount = Math.max(1, Math.min(parallel, config.parallelProfileGroups.length));
 
   await withProxy(config, async (proxy) => {
     const run = await proxy.startRun(config.benchmarkId, runName, config.bitgnApiKey);
-    const groups = distributeRoundRobin(run.trial_ids, groupCount);
+    const schedulerEvents: SchedulerEvent[] = [];
     console.log(`run_id: ${run.run_id}`);
-    console.log(`parallel_groups: ${groupCount}`);
+    console.log(`parallel_sessions: ${Math.max(1, Math.min(parallel, run.trial_ids.length || 1))}`);
 
-    const allOutcomes = (
-      await Promise.all(
-        groups.map((trialIds, groupIndex) => runSessionGroup(config, run.run_id, groupIndex, trialIds)),
-      )
-    ).flat();
+    const jobs = run.trial_ids.map((trialId) => createSessionJob(config, run.run_id, trialId));
+    const scoredByJobId = new Map<string, ScoredTrialOutcome>();
+    const finals = await runScheduledJobs({
+      jobs,
+      profiles: config.profiles,
+      parallel,
+      maxAttempts: config.maxRetries,
+      onEvent: (event) => {
+        schedulerEvents.push(event);
+      },
+      onJobFinal: async (final) => {
+        const scored = await scoreSessionFinal(config, final);
+        if (scored) {
+          scoredByJobId.set(final.jobId, scored);
+          console.log(formatScoredOutcome(scored));
+        }
+      },
+    });
+    const allOutcomes = finals.flatMap((final) => {
+      const scored = scoredByJobId.get(final.jobId);
+      return scored ? [scored] : [];
+    });
 
-    await writeOutcomeReport(config, run.run_id, runName, "session", allOutcomes);
+    await writeOutcomeReport(config, run.run_id, runName, "session", allOutcomes, schedulerEvents);
     assertSessionSubmittable(run.trial_ids, allOutcomes);
     const submit = await proxy.submitRun(run.run_id, true);
     console.log(`submitted: run_id=${submit.run_id} state=${submit.state}`);
   });
 }
 
-async function runSessionGroup(
-  config: HarnessConfig,
-  runId: string,
-  groupIndex: number,
-  trialIds: string[],
-): Promise<ScoredTrialOutcome[]> {
-  return withProxy(config, async (proxy) => {
-    const profiles = new ProfileRoundRobin(config.parallelProfileGroups[groupIndex] ?? config.profiles);
-    const outcomes: ScoredTrialOutcome[] = [];
-    for (const trialId of trialIds) {
-      const trial = await proxy.startTrial(trialId);
-      const outcome = await runSessionTrialWithRetries(config, proxy, trial, profiles, `session_${runId}_g${groupIndex}`);
-      const result = await proxy.endTrial(trial.trial_id);
-      await appendTrialResult(outcome, result);
-      const scored = withTrialResult(outcome, result);
-      outcomes.push(scored);
-      console.log(`[G${groupIndex}] ${formatScoredOutcome(scored)}`);
-      if (outcome.error) {
-        const kind = classifyFailure(outcome.error);
-        if (isRedispatchableFailure(kind)) {
-          profiles.markExhausted(outcome.profileId);
+function createPlaygroundSuiteJob(config: HarnessConfig, suiteName: string, taskId: string): ScheduledJob<ScoredTrialOutcome> {
+  return {
+    id: taskId,
+    label: `playground:${taskId}`,
+    async run({ profileId, attempt }) {
+      return withProxy(config, async (proxy) => {
+        const trial = await proxy.startPlayground(config.benchmarkId, taskId);
+        const outcome = await runOneAttempt(config, proxy, trial, profileId, `playground_suite_${suiteName}_attempt${attempt}`);
+        const result = await proxy.endTrial(trial.trial_id);
+        await appendTrialResult(outcome, result);
+        const scored = withTrialResult(outcome, result);
+        const retryReason = retryReasonForScoredAttempt(scored);
+        if (retryReason) {
+          console.log(`retrying task=${taskId} profile=${profileId} reason=${retryReason} audit=${outcome.auditPath}`);
         }
-      }
-      if (profiles.isExhausted) {
-        break;
-      }
-    }
-    return outcomes;
-  });
+        return schedulerResultForOutcome(scored, retryReason);
+      });
+    },
+  };
 }
 
-async function runPlaygroundSuiteGroup(
-  config: HarnessConfig,
-  suiteName: string,
-  groupIndex: number,
-  taskIds: string[],
-): Promise<ScoredTrialOutcome[]> {
-  return withProxy(config, async (proxy) => {
-    const profiles = new ProfileRoundRobin(config.parallelProfileGroups[groupIndex] ?? config.profiles);
-    const outcomes: ScoredTrialOutcome[] = [];
-    for (const taskId of taskIds) {
-      const outcome = await runPlaygroundTaskWithRetries(config, proxy, taskId, profiles, `playground_suite_${suiteName}_g${groupIndex}`);
-      outcomes.push(outcome);
-      console.log(`[PG${groupIndex}] ${formatScoredOutcome(outcome)}`);
-      if (profiles.isExhausted) {
-        break;
-      }
-    }
-    return outcomes;
-  });
+function createSessionJob(config: HarnessConfig, runId: string, trialId: string): ScheduledJob<TrialRunOutcome> {
+  let trial: TrialInfo | undefined;
+  return {
+    id: trialId,
+    label: `session:${trialId}`,
+    async run({ profileId, attempt }) {
+      return withProxy(config, async (proxy) => {
+        trial = trial ?? (await proxy.startTrial(trialId));
+        const outcome = await runOneAttempt(config, proxy, trial, profileId, `session_${runId}_attempt${attempt}`);
+        const retryReason = await retryReasonForAttempt(outcome);
+        if (retryReason) {
+          console.log(`retrying trial=${trial.trial_id} task=${trial.task_id} profile=${profileId} reason=${retryReason} audit=${outcome.auditPath}`);
+        }
+        return schedulerResultForOutcome(outcome, retryReason);
+      });
+    },
+  };
 }
 
-async function runSessionTrialWithRetries(
+function schedulerResultForOutcome<T extends TrialRunOutcome>(
+  outcome: T,
+  retryReason: string | undefined,
+): SchedulerJobResult<T> {
+  return {
+    value: outcome,
+    ...(retryReason ? { retryReason, failureClass: failureClassForRetry(outcome, retryReason) } : {}),
+    auditPath: outcome.auditPath,
+    trialId: outcome.trialId,
+    taskId: outcome.taskId,
+  };
+}
+
+function failureClassForRetry(outcome: TrialRunOutcome, retryReason: string): FailureClass {
+  if (outcome.error) {
+    return classifyFailure(outcome.error);
+  }
+  if (retryReason === "auth" || retryReason === "quota" || retryReason === "stall" || retryReason === "runtime") {
+    return retryReason;
+  }
+  return "task";
+}
+
+function scoredOutcomesFromFinals(finals: Array<ScheduledJobFinal<ScoredTrialOutcome>>): ScoredTrialOutcome[] {
+  return finals.flatMap((final) => (final.value ? [attachSchedulerAttribution(final.value, final)] : []));
+}
+
+async function scoreSessionFinal(
   config: HarnessConfig,
-  proxy: BitgnProxyClient,
-  trial: TrialInfo,
-  profiles: ProfileRoundRobin,
-  label: string,
-): Promise<TrialRunOutcome> {
-  let lastOutcome: TrialRunOutcome | undefined;
-  for (let attempt = 1; attempt <= config.maxRetries; attempt += 1) {
-    const profile = profiles.next();
-    const outcome = await runOneAttempt(config, proxy, trial, profile, `${label}_attempt${attempt}`);
-    lastOutcome = outcome;
-    const retryReason = await retryReasonForAttempt(outcome);
-    if (!retryReason) {
-      return outcome;
-    }
-    console.log(`retrying trial=${trial.trial_id} task=${trial.task_id} profile=${profile} reason=${retryReason} audit=${outcome.auditPath}`);
-    if (outcome.error) {
-      profiles.markExhausted(profile);
-    }
-    if (profiles.isExhausted) {
-      return outcome;
-    }
+  final: ScheduledJobFinal<TrialRunOutcome>,
+): Promise<ScoredTrialOutcome | undefined> {
+  const outcome = final.value;
+  if (!outcome) {
+    return undefined;
   }
-  if (!lastOutcome) {
-    throw new Error("trial did not run");
-  }
-  return lastOutcome;
+  const scored = await withProxy(config, async (proxy) => {
+    const result = await proxy.endTrial(outcome.trialId);
+    await appendTrialResult(outcome, result);
+    return withTrialResult(outcome, result);
+  });
+  return attachSchedulerAttribution(scored, final);
+}
+
+function attachSchedulerAttribution<T extends TrialRunOutcome>(
+  outcome: T,
+  final: ScheduledJobFinal<unknown>,
+): T & {
+  attempt: number;
+  retryReasons: string[];
+  profileAttempts: SchedulerAttemptAttribution[];
+} {
+  return {
+    ...outcome,
+    attempt: final.attempts,
+    retryReasons: final.retryReasons,
+    profileAttempts: final.profileAttempts,
+  };
 }
 
 async function cmdSubmit(proxy: BitgnProxyClient, args: ParsedArgs): Promise<void> {
@@ -352,6 +404,7 @@ async function writeOutcomeReport(
   runName: string,
   mode: "session" | "playground-suite",
   outcomes: ScoredTrialOutcome[],
+  schedulerEvents: SchedulerEvent[] = [],
 ): Promise<void> {
   const reportDir = join(config.logsDir, "sessions");
   await ensureDir(reportDir);
@@ -363,15 +416,20 @@ async function writeOutcomeReport(
     mode,
     timestamp: new Date().toISOString(),
     summary: summarizeOutcomes(outcomes),
+    scheduler_events: schedulerEvents,
     outcomes,
   });
-  const rows = ["task_id\ttrial_id\tprofile\tscore\tscore_available\tstate\tanswered\taudit_ok\terror\taudit\tscore_detail"];
+  const rows = [
+    "task_id\ttrial_id\tprofile\tattempt\tretry_reasons\tscore\tscore_available\tstate\tanswered\taudit_ok\terror\taudit\tscore_detail",
+  ];
   for (const outcome of outcomes) {
     rows.push(
       [
         outcome.taskId,
         outcome.trialId,
         outcome.profileId,
+        String(outcome.attempt ?? 1),
+        (outcome.retryReasons ?? []).join("|"),
         outcome.score === undefined ? "" : String(outcome.score),
         String(outcome.scoreAvailable),
         String(outcome.state),
@@ -761,12 +819,6 @@ function stringOption(args: ParsedArgs, key: string): string {
 function optionalStringOption(args: ParsedArgs, key: string): string | undefined {
   const value = args.options[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function parseParallel(args: ParsedArgs, maxGroups: number): number {
-  const value = args.options.parallel;
-  const parsed = typeof value === "string" ? Number.parseInt(value, 10) : 2;
-  return Math.max(1, Math.min(Number.isFinite(parsed) ? parsed : 2, Math.max(1, maxGroups)));
 }
 
 function parsePositiveOption(args: ParsedArgs, key: string, fallback: number): number {

@@ -6,11 +6,14 @@ Project-local Pi setup, OAuth profile management, orchestration, audit logging, 
 ```text
 cli.ts
 ├── bitgn_proxy_client.ts -> ../bitgn_proxy/server.py
+├── session_scheduler.ts
 ├── session_runner.ts -> ../pi_extensions/*/tools.ts
 ├── profile_rotation.ts
 ├── audit_log.ts
 ├── audit_validator.ts
+├── outcome_gate.ts
 ├── prompt_builder.ts
+├── skill_registry.ts -> skills/*/SKILL.md
 ├── session_submission.ts
 ├── runtime_workspace.ts -> ../runtime_template/
 ├── profile_cli.ts -> profile_config.ts
@@ -19,12 +22,15 @@ cli.ts
 
 ## Scripts
 - `cli.ts` -- user-facing `benchmark`, `playground`, `playground-suite`, `session`, `submit`, `probe-session`, and `profile-health` commands.
-- `session_runner.ts` -- creates per-trial workspaces, starts Pi sessions, exposes native tools plus whitelisted local skill reads, filters loaded AGENTS context to the workspace, and writes audit artifacts.
+- `session_scheduler.ts` -- session-count job queue with default five-way concurrency, retry events, and quota/auth standby-profile failover.
+- `session_runner.ts` -- creates per-trial workspaces, starts Pi sessions, installs the native system prompt, exposes task workspace and harness tools, and writes audit artifacts.
 - `bitgn_proxy_client.ts` -- typed JSONL client for the hidden Python BitGN proxy.
 - `profile_rotation.ts` -- round-robin profile selection, grouping, and auth/quota/stall failure classification.
 - `audit_log.ts` -- prompt, tool, session, and context audit writer under `logs/runtime/`.
 - `audit_validator.ts` -- focused audit checks for prompt/resource proof, workspace-only context loading, forbidden tool exposure, and answer completion.
-- `prompt_builder.ts` -- explicit user prompt assembly for trial agents.
+- `outcome_gate.ts` -- procedural state machine for outcome-before-mutation and final answer consistency.
+- `prompt_builder.ts` -- monolithic system prompt and explicit user prompt assembly for trial agents.
+- `skill_registry.ts` -- loads harness-owned skill manifests and bodies for `load_skill`.
 - `session_submission.ts` -- guards official session submission until every trial has a valid outcome and clean audit.
 - `runtime_workspace.ts` -- copies the committed native-tool runtime template into per-trial workspaces.
 - `profile_cli.ts` -- profile setup, OAuth status, login, auth-phase, and direct `pi` wrapper commands.
@@ -39,9 +45,11 @@ Useful commands:
 ```bash
 npm run benchmark
 npm run playground -- --task-id t01 --profile pi-2
-npm run playground-suite -- --run-name dev-keyless-sweep-pi2 --parallel 1
+npm run playground-suite -- --run-name dev-keyless-sweep-pi2
+npm run playground-suite -- --run-name dev-keyless-sweep-pi2 --parallel 2
 npm run playground-suite -- --run-name dev-keyless-sweep-pi2 --parallel 1 --require-healthy-profiles --health-since-minutes 240
-npm run session -- --run-name dev-pi2 --parallel 1
+npm run session -- --run-name dev-pi2
+npm run session -- --run-name dev-pi2 --parallel 2
 npm run session -- --run-name dev-pi2 --parallel 1 --require-healthy-profiles --health-since-minutes 240
 npm run submit -- --run-id <run_id>
 npm run profile-health -- --since-minutes 1440
@@ -56,3 +64,5 @@ npm run pi:profile -- pi-1 -- --version
 ```
 
 `profiles:auth-phase` starts the OpenAI Codex OAuth flow far enough to create and print the login URL, then exits without storing credentials. Actual authorization is done with `profiles:login` or `profiles:login-all`.
+
+`playground-suite` and `session` default to `--parallel 5`. This is session concurrency, not profile count. The first configured profile is the primary profile; later configured profiles are standby resources used only after quota/auth failover.

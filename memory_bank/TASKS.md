@@ -50,20 +50,20 @@ Tasks are organized in **waves**. Waves execute sequentially; tasks within a wav
 
 ### Wave 3: Native Environment and Scheduler Redesign
 
-- [ ] [W3A](./specs/SPEC_W3A.md) Native Environment prompt: system prompt, runtime AGENTS.md cleanup, tool-plane wording, and prompt hygiene validation.
-- [ ] [W3B](./specs/SPEC_W3B.md) Harness-owned skills: manifest, lazy loading, loader audit, and removal of task-data skill reads.
-- [ ] [W3C](./specs/SPEC_W3C.md) Procedural gates: outcome-before-mutation hook, mutation permissions, final validation, and audit events.
-- [ ] [W3D](./specs/SPEC_W3D.md) Session parallelism: primary-profile session queue, default `5` concurrency, CLI flag, and standby profile failover.
-- [ ] [W3E](./specs/SPEC_W3E.md) Integration smokes: targeted playground/session checks across prompt, skills, gates, scheduler, and audit.
+- [x] [W3A](./specs/SPEC_W3A.md) Native Environment prompt: system prompt, runtime AGENTS.md cleanup, tool-plane wording, and prompt hygiene validation.
+- [x] [W3B](./specs/SPEC_W3B.md) Harness-owned skills: manifest, lazy loading, loader audit, and removal of task-data skill reads.
+- [x] [W3C](./specs/SPEC_W3C.md) Procedural gates: outcome-before-mutation hook, mutation permissions, final validation, and audit events.
+- [x] [W3D](./specs/SPEC_W3D.md) Session parallelism: primary-profile session queue, default `5` concurrency, CLI flag, and standby profile failover.
+- [x] [W3E](./specs/SPEC_W3E.md) Integration smokes: targeted playground/session checks across prompt, skills, gates, scheduler, and audit.
 
 **Wave DoD:**
-- [ ] Agent-facing prompts describe a task workspace and do not expose BitGN transport, proxy, or remote/local mechanics.
-- [ ] Runtime AGENTS.md no longer carries harness instructions that can conflict with trial AGENTS.md.
-- [ ] Skills are harness-owned resources, not files read through task-data tools.
-- [ ] Procedural rules are enforced by runtime hooks/gates and visible in audit.
-- [ ] Default session concurrency is `5`, configurable by flag, and independent of profile count.
-- [ ] Standby profiles activate only for quota/auth failover.
-- [ ] Targeted playground smokes pass after the redesign.
+- [x] Agent-facing prompts describe a task workspace and do not expose BitGN transport, proxy, or remote/local mechanics.
+- [x] Runtime AGENTS.md no longer carries harness instructions that can conflict with trial AGENTS.md.
+- [x] Skills are harness-owned resources, not files read through task-data tools.
+- [x] Procedural rules are enforced by runtime hooks/gates and visible in audit.
+- [x] Default session concurrency is `5`, configurable by flag, and independent of profile count.
+- [x] Standby profiles activate only for quota/auth failover.
+- [x] Targeted playground smokes pass after the redesign.
 
 ### Wave 4: Dev Score Acceptance Loop
 

@@ -1,5 +1,3 @@
-import { isAbsolute, join, relative } from "node:path";
-
 import { getModels } from "@earendil-works/pi-ai";
 import {
   AuthStorage,
@@ -13,6 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { createBitgnTrialTools } from "../pi_extensions/bitgn_trial_tools/tools.js";
+import { createLoadSkillTool } from "../pi_extensions/harness_skills/tools.js";
 import { createTodoTool } from "../pi_extensions/todo/tools.js";
 import { snapshotTextFiles } from "../shared/fs.js";
 import { summarizeError } from "../shared/logging.js";
@@ -20,9 +19,11 @@ import { type AuditLogger } from "./audit_log.js";
 import { auditLogHasSuccessfulAnswer, validateAuditLog, type AuditValidationResult } from "./audit_validator.js";
 import { type BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { type HarnessConfig } from "./config.js";
-import { buildTrialPrompt } from "./prompt_builder.js";
+import { OutcomeGate } from "./outcome_gate.js";
+import { buildNativeSystemPrompt, buildTrialPrompt } from "./prompt_builder.js";
 import { type ProfileId, profileAuthPath, profileRoot, profileSessionsDir } from "./profile_config.js";
 import { prepareWorkspace } from "./runtime_workspace.js";
+import { loadDefaultSkillRegistry } from "./skill_registry.js";
 
 export type TrialRunOutcome = {
   trialId: string;
@@ -58,6 +59,8 @@ export async function runTrialSession(options: {
       taskId: trial.task_id,
       trialId: trial.trial_id,
     });
+    const skillRegistry = await loadDefaultSkillRegistry();
+    const systemPrompt = buildNativeSystemPrompt(skillRegistry.manifest());
 
     await audit.event({
       type: "trial_start",
@@ -81,27 +84,25 @@ export async function runTrialSession(options: {
       cwd: workspace.path,
       agentDir: profileRoot(profileId),
       settingsManager,
-      additionalSkillPaths: [join(workspace.path, ".pi", "skills")],
-      agentsFilesOverride: (base) => ({
-        agentsFiles: base.agentsFiles.filter((file) => isPathWithin(file.path, workspace.path)),
-      }),
-      skillsOverride: (base) => ({
-        skills: base.skills.filter((skill) => isPathWithin(skill.filePath, workspace.path)),
-        diagnostics: base.diagnostics,
-      }),
+      noContextFiles: true,
+      noSkills: true,
+      agentsFilesOverride: () => ({ agentsFiles: [] }),
+      skillsOverride: (base) => ({ skills: [], diagnostics: base.diagnostics }),
+      appendSystemPromptOverride: () => [],
       noExtensions: true,
       noPromptTemplates: true,
       noThemes: true,
     });
     await resourceLoader.reload();
 
-    const localSkillRoot = join(workspace.path, ".pi", "skills");
+    const outcomeGate = new OutcomeGate();
     const customTools = [
+      createLoadSkillTool(skillRegistry, audit),
       ...createBitgnTrialTools({
         proxy,
         audit,
         harnessUrl: trial.harness_url,
-        localSkillAccess: { workspaceRoot: workspace.path, skillRoots: [localSkillRoot] },
+        outcomeGate,
       }),
       createTodoTool(audit),
     ];
@@ -123,13 +124,16 @@ export async function runTrialSession(options: {
         sessionStartEvent: { type: "session_start", reason: "startup" },
       })
     ).session;
+    session.state.systemPrompt = systemPrompt;
 
     await audit.event({
       type: "session_resources",
       agents_files: resourceLoader.getAgentsFiles().agentsFiles.map((file) => ({ path: file.path, bytes: file.content.length })),
       skills: resourceLoader.getSkills().skills.map((skill) => ({ name: skill.name, file_path: skill.filePath })),
     });
+    await audit.event({ type: "skill_manifest", skills: skillRegistry.manifest() });
     await audit.event({ type: "active_tools", tools: session.getActiveToolNames() });
+    await audit.event({ type: "system_prompt_assembled", prompt: session.systemPrompt });
     await audit.saveArtifact(`system_prompt_${trial.task_id}.json`, { system_prompt: session.systemPrompt });
 
     const unsubscribe = session.subscribe((event) => {
@@ -154,7 +158,7 @@ export async function runTrialSession(options: {
       await settleAuditEvents(pendingAuditEvents);
     }
 
-    const validation = await validateAuditLog(audit.jsonlPath);
+    const validation = await validateAuditLog(audit.jsonlPath, { includeSkillAudit: true });
     await audit.event({ type: "audit_validation", validation });
     return {
       trialId: trial.trial_id,
@@ -169,7 +173,7 @@ export async function runTrialSession(options: {
   } catch (error) {
     await audit.event({ type: "trial_error", error: summarizeError(error) });
     answered = answered || (await auditLogHasSuccessfulAnswer(audit.jsonlPath).catch(() => false));
-    const validation = await validateAuditLog(audit.jsonlPath).catch(() => ({ ok: false, findings: [] }));
+    const validation = await validateAuditLog(audit.jsonlPath, { includeSkillAudit: true }).catch(() => ({ ok: false, findings: [] }));
     return {
       trialId: trial.trial_id,
       taskId: trial.task_id,
@@ -425,9 +429,4 @@ function toJsonValue(value: unknown, seen = new WeakSet<object>()): unknown {
     }
   }
   return record;
-}
-
-function isPathWithin(path: string, parent: string): boolean {
-  const rel = relative(parent, path);
-  return rel === "" || (rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel));
 }

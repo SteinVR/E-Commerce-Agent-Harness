@@ -8,9 +8,9 @@
 
 | Attribute | Value |
 |-----------|-------|
-| Active Task IDs | W3A-W3G planned |
-| Next Checkpoint | Implement Wave 3 Native Environment and session scheduler redesign before the dev score loop |
-| Blockers | None|
+| Active Task IDs | Wave 3 complete; W4A next |
+| Next Checkpoint | Run full `bitgn/pac1-dev` dev session baseline with `BITGN_API_KEY` loaded from local `.env` |
+| Blockers | None known |
 
 ---
 
@@ -21,13 +21,12 @@
 | 2026-05-18 | Strict APM dual-branch startup was not applied; user approved keeping current git layout as-is. | Low | Accepted |
 | 2026-05-18 | BitGN RPC layer is initially Python because no suitable npm/TypeScript BitGN client was found during kickoff. | Medium | Planned |
 | 2026-05-18 | Pi OAuth setup completed for `pi-1`, `pi-2`, and `pi-3`; `pi-4` and `pi-5` remain unauthenticated. Auth phase is verified for all five profiles. | Medium | Expected |
-| 2026-05-18 | Full dev session baseline is blocked because `BITGN_API_KEY` is absent. Playground smokes for `t01`/`pi-2` and `t02`/`pi-3` passed with score `1.0`. | High | Blocked |
 | 2026-05-18 | Stored profile status is not sufficient live-auth proof: `pi-2` returned usage-limit/quota errors and `pi-3` returned invalidated OAuth token errors. | High | Partially resolved |
 | 2026-05-19 | Direct minimal Pi live check confirms `pi-2` responds successfully and `pi-3` fails with invalidated OAuth token. | High | Retired |
 | 2026-05-19 | User confirmed `pi-3` will not be restored; active harness defaults and docs now use `pi-2` only. | High | Accepted |
 | 2026-05-20 | Runtime architecture principles fixed: separate task/harness planes, harness-owned lazy skills, hook-enforced procedural gates, and no agent-visible facade/proxy layer. | High | Accepted |
-| 2026-05-22 | Native Environment concept accepted: the solver should see a task workspace, while BitGN transport/proxy/remote-local details stay in the harness plane. | High | Planned |
-| 2026-05-22 | Parallelism concept changed: session concurrency is independent of profile count; default `5` sessions on the primary healthy profile, with standby profiles for quota/auth failover. | High | Planned |
+| 2026-05-22 | Native Environment concept accepted: the solver should see a task workspace, while BitGN transport/proxy/remote-local details stay in the harness plane. | High | Implemented for W3A prompt layer |
+| 2026-05-22 | Parallelism concept changed: session concurrency is independent of profile count; default `5` sessions on the primary healthy profile, with standby profiles for quota/auth failover. | High | Implemented |
 
 ---
 
@@ -46,7 +45,7 @@ Kickoff decisions:
 - Project uses Pi Coding Agent (`@earendil-works/pi-coding-agent`).
 - First success target is `>40/43` on `bitgn/pac1-dev`.
 - Old AGENTS.md is used as one baseline file first, with only CLI tool references rewritten to native Pi tools.
-- The inherited `verification` skill is used whole for the first baseline.
+- The inherited `verification` skill was used whole for the first baseline; Wave 3 split it into harness-owned `self-review-gate` and `outcome-decision-checklist` skills.
 - The agent-visible task interface must be native Pi tools, not shell commands or a `bitgn` CLI wrapper.
 - Dependency installation is approved.
 - Pi Coding Agent `0.75.1` is installed locally through npm.
@@ -65,5 +64,8 @@ Kickoff decisions:
 - Active profile policy as of `2026-05-19`: `pi-3` is retired; runs should use only `pi-2`.
 - `--require-healthy-profiles` preflight blocks expensive runs while recent health is bad; current short-window health has no recent audit evidence until the next playground/session run.
 - Runtime architecture principles as of `2026-05-20`: see `memory_bank/ARCHITECTURE.md` section "Philosophy / Decisions" before changing skills, task environment, proxies, or mutation/outcome gates.
-- Native Environment target as of `2026-05-22`: move competition-critical harness instructions into the Pi Harness system prompt, remove BitGN/proxy/remote-local wording from agent-facing task context, and present tools compactly by plane.
-- Parallelism target as of `2026-05-22`: one primary profile may run configurable concurrent sessions, default `5`; other profiles stay queued for quota/auth failover.
+- W3A Native Environment prompt layer complete as of `2026-05-23`: monolithic task-workspace system prompt is assembled in `prompt_builder.ts`, runtime AGENTS no longer carries inherited harness instructions, user prompt/tool wording avoids transport/proxy/remote-local/local-skill exceptions, and prompt hygiene audit catches forbidden terms.
+- W3B Harness-owned skills complete as of `2026-05-23`: skills are exposed by compact manifest, loaded lazily through `load_skill`, split into `outcome-decision-checklist` and `self-review-gate`, and blocked from task-data `read`.
+- W3C procedural gates complete as of `2026-05-23`: `outcome` records the decision, mutation tools are blocked until `OUTCOME_OK`, final answer outcome consistency is validated, and gate/final-validation events are audited.
+- W3D session scheduler complete as of `2026-05-23`: `playground-suite` and `session` use session-count queueing, default concurrency `5`, `--parallel` override, primary-profile normal execution, standby activation only for quota/auth failover, and scheduler events in session reports.
+- W3E integration smokes complete as of `2026-05-23`: `npm run typecheck`, `npm run test:smoke`, and live `npm run playground-suite -- --run-name w3e-live-tandem --parallel 2 t01 t02` passed. Live report `logs/sessions/playground_w3e-live-tandem_1779543904436.json` scored `2.000/2`, `answered=2/2`, `audit_ok=2/2`.

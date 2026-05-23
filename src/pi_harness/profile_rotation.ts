@@ -60,6 +60,10 @@ export function isRedispatchableFailure(kind: FailureClass): boolean {
   return kind === "auth" || kind === "quota" || kind === "stall" || kind === "runtime";
 }
 
+export function isProfileFailoverFailure(kind: FailureClass): boolean {
+  return kind === "auth" || kind === "quota";
+}
+
 export async function profileHasAuth(profileId: ProfileId): Promise<boolean> {
   try {
     await access(profileAuthPath(profileId), fsConstants.R_OK);

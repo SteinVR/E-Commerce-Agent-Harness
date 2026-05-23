@@ -1,6 +1,6 @@
 # Project Architecture: BitGN-PI
 
-> This document is the single source of truth for the project's logic, design, and behavior.
+> This document is Architecture of the project: the single source of truth for the project's logic, design, and behavior.
 
 ---
 
@@ -8,21 +8,27 @@
 
 ```text
 # About
-Данный проект является идейным продолжением проекта /Users/steinv/Projects/BitGN-Competition.
+Данный проект является идейным продолжением проекта /Users/steinv/Projects/BitGN-Competition. 
 BitGN-Competition основан на Codex CLI Harness, данный проект будет основан на персонализированном PI Agents Harness под задачи BitGN-Competition.
 
 # Task Statement
 Разработать работающую систему - harness на основе PI Agents, для решения задач BitGN-Competition.
-Система должна поддерживать AGENTS.md, Skills, internal todo, python environment, а так же быть максимально нативной для решения задач BitGN-Competition.
+Система должна поддерживать Skills, internal todo, python environment, а так же быть максимально нативной для решения задач BitGN-Competition.
 
 # Request
-Поскольку агент BitGN-Competition показал неплохие результаты, я предполагаю наследование ключевых элементов.
+Поскольку агент BitGN-Competition показал неплохие результаты, я предполагаю наследование ключевых элементов. 
 Что должно быть:
-- Авто подгружаемый AGENTS.md - наследуется от BitGN-Competition.
-- User prompt, skills так же наследуются от BitGN-Competition с возможной последующей корректировкой. Агент должен уметь взаимодействовать с механизмом skills.
-- Инструмент TODO для агента.
-- Отдельная среда - директория для работы агента, обновляемая каждую новую задачу.
+- SystemPrompt наследующий содержание AGENTS.md
+- Инструмент TODO для агента
+- Skills
+- Hooks
+- Отдельная среда - директория для работы агента, обновляемая каждую новую задачу. 
 - Авторизация через oAuth ChatGPT для использования моделей по подписке. А так же механизм нескольких профилей - аналогично тому, что было в BitGN-Competition.
+
+# Уточнения
+- В данном проекте PI harness оптимизируется под среду соревнования, с целью достижения максимального удобства работы со средой соревнования для агента. Философия - сделать так, чтобы агент максимально нативно жил в среде соревнования и не знал о внешней ее природе.
+- Элементы PI Harness должны быть максимально схожи с подобными элеменатми из Codex CLI Harness, поскольку ключевая модель gpt-5.4-mini оптимизирована на Codex CLI и так будет достигаться наибольшая совместимость. 
+- Должен быть реализован механизм дублирования сред задач в локальные директории. 1 агент - 1 задача, каждый агент живет внутри директории отдельных задач.
 ```
 
 ---
@@ -31,7 +37,7 @@ BitGN-Competition основан на Codex CLI Harness, данный проек
 
 BitGN-PI is a Pi Coding Agent based harness for solving BitGN PAC tasks on `bitgn/pac1-dev`.
 
-The project inherits the proven behavioral layer from `BitGN-Competition`: the agent AGENTS.md logic, verification skill, per-trial workspace isolation, ChatGPT OAuth profile rotation, and run logging. The major architectural target is the agent-facing runtime interface: the solver must see a competition-shaped task workspace, not BitGN transport details, proxy mechanics, remote/local explanations, or a shell-visible `bitgn` CLI wrapper.
+The project inherits the proven behavioral layer from `BitGN-Competition`: the agent AGENTS.md logic, verification content now split into harness-owned skills, per-trial workspace isolation, ChatGPT OAuth profile rotation, and run logging. The major architectural target is the agent-facing runtime interface: the solver must see a competition-shaped task workspace, not BitGN transport details, proxy mechanics, remote/local explanations, or a shell-visible `bitgn` CLI wrapper.
 
 Primary success target: score above `40/43` on `bitgn/pac1-dev`.
 
@@ -210,8 +216,7 @@ Responsibilities:
 Per-trial workspace template.
 
 Responsibilities:
-- include inherited AGENTS.md as one file, with `bitgn <command>` tool-reference text mechanically adapted to native Pi tool calls,
-- include inherited `verification` skill,
+- include task-facing AGENTS.md,
 - include Pi project settings required for native tool mode,
 - avoid secrets and task data in committed files.
 
@@ -235,13 +240,14 @@ Planned source layout:
 src/
 ├── README.md
 ├── pi_harness/                 # TypeScript Pi session runner and CLI
+│   └── skills/                 # Harness-owned split skill bodies
 ├── pi_extensions/
 │   ├── bitgn_trial_tools/       # Native BitGN tool extension
+│   ├── harness_skills/          # load_skill harness extension
 │   └── todo/                    # Internal todo extension
 ├── bitgn_proxy/                 # Python BitGN RPC proxy
 ├── runtime_template/            # Agent workspace template
-│   ├── AGENTS.md
-│   └── .pi/skills/verification/SKILL.md
+│   └── AGENTS.md
 └── shared/                      # Shared schemas/config docs if needed
 
 tests/

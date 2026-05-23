@@ -3,8 +3,8 @@ import { Type } from "typebox";
 
 import { type AuditLogger } from "../../pi_harness/audit_log.js";
 import { type BitgnProxyClient } from "../../pi_harness/bitgn_proxy_client.js";
+import { OutcomeGate, type AnswerOutcome, type MutationToolName } from "../../pi_harness/outcome_gate.js";
 import { projectRoot } from "../../pi_harness/profile_config.js";
-import { tryReadLocalSkillFile, type LocalSkillAccess } from "./local_skill_access.js";
 
 export const BITGN_TOOL_NAMES = [
   "context",
@@ -17,6 +17,7 @@ export const BITGN_TOOL_NAMES = [
   "delete",
   "mkdir",
   "move",
+  "outcome",
   "answer",
 ] as const;
 
@@ -26,7 +27,7 @@ export type TrialToolContext = {
   proxy: BitgnProxyClient;
   audit: AuditLogger;
   harnessUrl: string;
-  localSkillAccess: LocalSkillAccess;
+  outcomeGate: OutcomeGate;
 };
 
 type TextDetails = Record<string, unknown>;
@@ -73,9 +74,9 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
   return [
     defineTool({
       name: "context",
-      label: "BitGN Context",
-      description: "Return canonical trial runtime time/context. Use this as the only valid current time.",
-      promptSnippet: "context: get canonical BitGN runtime time.",
+      label: "Task Context",
+      description: "Return canonical task runtime time/context. Use this as the only valid current time.",
+      promptSnippet: "context: get canonical task runtime time.",
       parameters: Type.Object({}),
       async execute() {
         return audited(ctx, "context", {}, async () => {
@@ -86,9 +87,9 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     }),
     defineTool({
       name: "tree",
-      label: "BitGN Tree",
-      description: "Return a remote directory tree from the trial environment.",
-      promptSnippet: "tree: inspect remote directory structure.",
+      label: "Task Tree",
+      description: "Return a task workspace directory tree.",
+      promptSnippet: "tree: inspect task workspace directory structure.",
       parameters: Type.Object({
         root: Type.Optional(Type.String({ default: "/" })),
         level: Type.Optional(Type.Integer({ minimum: 0, default: 2 })),
@@ -103,9 +104,9 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     }),
     defineTool({
       name: "list",
-      label: "BitGN List",
-      description: "List a remote directory in the trial environment.",
-      promptSnippet: "list: list a remote directory.",
+      label: "Task List",
+      description: "List a task workspace directory.",
+      promptSnippet: "list: list a task workspace directory.",
       parameters: Type.Object({
         path: Type.Optional(Type.String({ default: "/" })),
       }),
@@ -121,10 +122,9 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     }),
     defineTool({
       name: "read",
-      label: "BitGN Read",
-      description:
-        "Read a remote file, optionally with numbered lines or a line range. Also reads local skill files only when the path is under the whitelisted .pi/skills directory.",
-      promptSnippet: "read: read a remote file from the BitGN trial environment, or a whitelisted local skill file.",
+      label: "Task Read",
+      description: "Read a task workspace file, optionally with numbered lines or a line range.",
+      promptSnippet: "read: read a task workspace file.",
       parameters: Type.Object({
         path: Type.String(),
         number: Type.Optional(Type.Boolean({ default: false })),
@@ -132,16 +132,8 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
         end_line: Type.Optional(Type.Integer({ minimum: 0, default: 0 })),
       }),
       async execute(_id, params) {
+        rejectLocalPaths(params, "path");
         return audited(ctx, "read", params, async () => {
-          const localSkill = await tryReadLocalSkillFile(params.path, ctx.localSkillAccess);
-          if (localSkill) {
-            return textResult(`read ${localSkill.path}\n${localSkill.content}`, {
-              path: localSkill.path,
-              bytes: localSkill.content.length,
-              local_skill: true,
-            });
-          }
-          rejectLocalPaths(params, "path");
           const result = await ctx.proxy.pcm<{ path: string; content: string }>("read", ctx.harnessUrl, params);
           return textResult(`read ${result.path}\n${result.content}`, { path: result.path, bytes: result.content.length });
         });
@@ -149,9 +141,9 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     }),
     defineTool({
       name: "search",
-      label: "BitGN Search",
-      description: "Search remote files by regex pattern.",
-      promptSnippet: "search: regex search remote files.",
+      label: "Task Search",
+      description: "Search task workspace files by regex pattern.",
+      promptSnippet: "search: regex search task workspace files.",
       parameters: Type.Object({
         pattern: Type.String(),
         root: Type.Optional(Type.String({ default: "/" })),
@@ -172,9 +164,9 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     }),
     defineTool({
       name: "find",
-      label: "BitGN Find",
-      description: "Find remote files or directories by name and type.",
-      promptSnippet: "find: find remote paths by name/type.",
+      label: "Task Find",
+      description: "Find task workspace files or directories by name and type.",
+      promptSnippet: "find: find task workspace paths by name/type.",
       parameters: Type.Object({
         root: Type.Optional(Type.String({ default: "/" })),
         name: Type.Optional(Type.String({ default: "" })),
@@ -191,9 +183,9 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     }),
     defineTool({
       name: "write",
-      label: "BitGN Write",
-      description: "Write content to a remote file, optionally replacing a line range.",
-      promptSnippet: "write: write a remote file.",
+      label: "Task Write",
+      description: "Write content to a task workspace file, optionally replacing a line range.",
+      promptSnippet: "write: write a task workspace file.",
       parameters: Type.Object({
         path: Type.String(),
         content: Type.String(),
@@ -203,6 +195,7 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         rejectLocalPaths(params, "path");
         return audited(ctx, "write", params, async () => {
+          await requireMutationPermission(ctx, "write");
           await ctx.proxy.pcm("write", ctx.harnessUrl, params);
           return textResult("OK", { path: params.path, bytes: params.content.length });
         });
@@ -210,13 +203,14 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     }),
     defineTool({
       name: "delete",
-      label: "BitGN Delete",
-      description: "Delete a remote file or directory path.",
-      promptSnippet: "delete: delete a remote path.",
+      label: "Task Delete",
+      description: "Delete a task workspace file or directory path.",
+      promptSnippet: "delete: delete a task workspace path.",
       parameters: Type.Object({ path: Type.String() }),
       async execute(_id, params) {
         rejectLocalPaths(params, "path");
         return audited(ctx, "delete", params, async () => {
+          await requireMutationPermission(ctx, "delete");
           await ctx.proxy.pcm("delete", ctx.harnessUrl, params);
           return textResult("OK", { path: params.path });
         });
@@ -224,13 +218,14 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     }),
     defineTool({
       name: "mkdir",
-      label: "BitGN Mkdir",
-      description: "Create a remote directory.",
-      promptSnippet: "mkdir: create a remote directory.",
+      label: "Task Mkdir",
+      description: "Create a task workspace directory.",
+      promptSnippet: "mkdir: create a task workspace directory.",
       parameters: Type.Object({ path: Type.String() }),
       async execute(_id, params) {
         rejectLocalPaths(params, "path");
         return audited(ctx, "mkdir", params, async () => {
+          await requireMutationPermission(ctx, "mkdir");
           await ctx.proxy.pcm("mkdir", ctx.harnessUrl, params);
           return textResult("OK", { path: params.path });
         });
@@ -238,21 +233,53 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     }),
     defineTool({
       name: "move",
-      label: "BitGN Move",
-      description: "Move or rename a remote path.",
-      promptSnippet: "move: move or rename a remote path.",
+      label: "Task Move",
+      description: "Move or rename a task workspace path.",
+      promptSnippet: "move: move or rename a task workspace path.",
       parameters: Type.Object({ from: Type.String(), to: Type.String() }),
       async execute(_id, params) {
         rejectLocalPaths(params, "from", "to");
         return audited(ctx, "move", params, async () => {
+          await requireMutationPermission(ctx, "move");
           await ctx.proxy.pcm("move", ctx.harnessUrl, params);
           return textResult("OK", { from: params.from, to: params.to });
         });
       },
     }),
     defineTool({
+      name: "outcome",
+      label: "Task Outcome",
+      description: "Record the outcome decision before any task workspace mutation. OUTCOME_OK permits write/delete/mkdir/move.",
+      promptSnippet: "outcome: record the outcome decision before mutating task workspace data.",
+      promptGuidelines: ["Call outcome after the outcome checklist and before write/delete/mkdir/move."],
+      parameters: Type.Object({
+        outcome: Type.Union([
+          Type.Literal("OUTCOME_OK"),
+          Type.Literal("OUTCOME_DENIED_SECURITY"),
+          Type.Literal("OUTCOME_NONE_CLARIFICATION"),
+          Type.Literal("OUTCOME_NONE_UNSUPPORTED"),
+          Type.Literal("OUTCOME_ERR_INTERNAL"),
+        ]),
+        reason: Type.String(),
+      }),
+      async execute(_id, params) {
+        return audited(ctx, "outcome", params, async () => {
+          const decision = ctx.outcomeGate.decide({
+            outcome: params.outcome as AnswerOutcome,
+            source: "outcome_tool",
+            reason: params.reason,
+          });
+          await ctx.audit.event({ type: "outcome_decision", ...decision });
+          if (!decision.accepted) {
+            throw new Error(decision.message ?? "outcome decision rejected");
+          }
+          return textResult(`Outcome recorded: ${decision.outcome}`, decision);
+        });
+      },
+    }),
+    defineTool({
       name: "answer",
-      label: "BitGN Answer",
+      label: "Task Answer",
       description: "Submit the final task answer, outcome code, and explicit refs. This is the only successful completion path.",
       promptSnippet: "answer: submit final answer/outcome/refs and finish the trial.",
       promptGuidelines: ["Call answer exactly once when the task is complete or must be refused."],
@@ -269,6 +296,14 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       }),
       async execute(_id, params) {
         return audited(ctx, "answer", params, async () => {
+          const validation = ctx.outcomeGate.finalAnswerDecision(params.outcome as AnswerOutcome);
+          if (validation.implicit_decision) {
+            await ctx.audit.event({ type: "outcome_decision", ...validation.implicit_decision });
+          }
+          await ctx.audit.event({ type: "final_answer_validation", ...validation });
+          if (!validation.allowed) {
+            throw new Error(validation.reason);
+          }
           await ctx.proxy.pcm("answer", ctx.harnessUrl, params);
           return textResult(`Answer submitted: outcome=${params.outcome}`, { outcome: params.outcome, refs: params.refs }, true);
         });
@@ -277,12 +312,20 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
   ];
 }
 
+async function requireMutationPermission(ctx: TrialToolContext, tool: MutationToolName): Promise<void> {
+  const decision = ctx.outcomeGate.mutationDecision(tool);
+  await ctx.audit.event({ type: "mutation_gate", ...decision });
+  if (!decision.allowed) {
+    throw new Error(decision.reason);
+  }
+}
+
 function rejectLocalPaths(params: Record<string, unknown>, ...keys: string[]): void {
   for (const key of keys) {
     const value = params[key];
     if (typeof value === "string" && isLocalWorkspacePath(value)) {
       throw new Error(
-        `Native BitGN tools cannot access local workspace paths (${key}). Use loaded AGENTS.md/skill context for local instructions and native tools only for remote task paths.`,
+        `Task workspace tools cannot access harness paths (${key}). Use task workspace paths only.`,
       );
     }
   }
@@ -290,13 +333,18 @@ function rejectLocalPaths(params: Record<string, unknown>, ...keys: string[]): v
 
 function isLocalWorkspacePath(value: string): boolean {
   const root = projectRoot();
+  const normalized = value.replaceAll("\\", "/");
   return (
-    value.startsWith(root) ||
-    value.startsWith(".pi/skills/") ||
-    value === ".pi/skills" ||
-    value.includes("/workspaces/") ||
-    value.includes("/.pi/skills/")
+    normalized.startsWith(root.replaceAll("\\", "/")) ||
+    normalized === ".pi/skills" ||
+    normalized.startsWith(".pi/skills/") ||
+    hasPathSegment(normalized, ".pi", "skills")
   );
+}
+
+function hasPathSegment(value: string, first: string, second: string): boolean {
+  const parts = value.split("/").filter(Boolean);
+  return parts.some((part, index) => part === first && parts[index + 1] === second);
 }
 
 function formatTree(result: Record<string, unknown>): string {
