@@ -1,6 +1,6 @@
 ---
 name: self-review-gate
-description: "Final self-review gate for BitGN PAC tasks. Use immediately before calling answer to verify correctness, side effects, refs, and exact answer format."
+description: "Final self-review gate. Use immediately before calling answer to verify correctness, side effects, refs, and exact answer format."
 use-conditions: "Load after implementation or refusal decision is complete, immediately before answer."
 version: "1"
 source: "bitgn-pi-harness"

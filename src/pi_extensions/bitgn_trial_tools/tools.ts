@@ -2,6 +2,7 @@ import { defineTool, type AgentToolResult, type ToolDefinition } from "@earendil
 import { Type } from "typebox";
 
 import { type AuditLogger } from "../../pi_harness/audit_log.js";
+import { type ChecklistGate } from "../../pi_harness/checklist_gate.js";
 import { type BitgnProxyClient } from "../../pi_harness/bitgn_proxy_client.js";
 import { OutcomeGate, type AnswerOutcome, type MutationToolName } from "../../pi_harness/outcome_gate.js";
 import { projectRoot } from "../../pi_harness/profile_config.js";
@@ -28,6 +29,7 @@ export type TrialToolContext = {
   audit: AuditLogger;
   harnessUrl: string;
   outcomeGate: OutcomeGate;
+  checklistGate: ChecklistGate;
 };
 
 type TextDetails = Record<string, unknown>;
@@ -281,7 +283,7 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       name: "answer",
       label: "Task Answer",
       description: "Submit the final task answer, outcome code, and explicit refs. This is the only successful completion path.",
-      promptSnippet: "answer: submit final answer/outcome/refs and finish the trial.",
+      promptSnippet: "answer: submit final answer/outcome/refs and finish the task.",
       promptGuidelines: ["Call answer exactly once when the task is complete or must be refused."],
       parameters: Type.Object({
         message: Type.String(),
@@ -296,6 +298,11 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       }),
       async execute(_id, params) {
         return audited(ctx, "answer", params, async () => {
+          rejectPlanningRefs(params.refs);
+          const checklistValidation = await ctx.checklistGate.validateBeforeAnswer(params.outcome as AnswerOutcome);
+          if (!checklistValidation.allowed) {
+            throw new Error(checklistValidation.reason);
+          }
           const validation = ctx.outcomeGate.finalAnswerDecision(params.outcome as AnswerOutcome);
           if (validation.implicit_decision) {
             await ctx.audit.event({ type: "outcome_decision", ...validation.implicit_decision });
@@ -312,6 +319,27 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
   ];
 }
 
+function rejectPlanningRefs(refs: string[]): void {
+  const invalid = refs.filter((ref) => isPlanningRef(ref));
+  if (invalid.length > 0) {
+    throw new Error(`answer refs must be task workspace paths, not planning refs: ${invalid.join(", ")}`);
+  }
+}
+
+function isPlanningRef(ref: string): boolean {
+  const normalized = ref.trim().toLowerCase();
+  return (
+    normalized === "todo" ||
+    normalized === "todo_snapshot" ||
+    normalized === "checklist" ||
+    normalized === "checklist_snapshot" ||
+    normalized === "checklist_final_validation" ||
+    normalized.startsWith("todo:") ||
+    normalized.startsWith("checklist:") ||
+    /^t\d+$/.test(normalized)
+  );
+}
+
 async function requireMutationPermission(ctx: TrialToolContext, tool: MutationToolName): Promise<void> {
   const decision = ctx.outcomeGate.mutationDecision(tool);
   await ctx.audit.event({ type: "mutation_gate", ...decision });
@@ -325,7 +353,7 @@ function rejectLocalPaths(params: Record<string, unknown>, ...keys: string[]): v
     const value = params[key];
     if (typeof value === "string" && isLocalWorkspacePath(value)) {
       throw new Error(
-        `Task workspace tools cannot access harness paths (${key}). Use task workspace paths only.`,
+        `Task workspace tools cannot access protected paths (${key}). Use task workspace paths only.`,
       );
     }
   }

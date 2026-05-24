@@ -10,8 +10,8 @@ export function createLoadSkillTool(registry: SkillRegistry, audit: AuditLogger)
   return defineTool({
     name: "load_skill",
     label: "Load Skill",
-    description: "Load full harness-owned skill instructions by skill name. Use this when an available skill matches the current workflow step.",
-    promptSnippet: "load_skill: load full harness-owned skill instructions by name.",
+    description: "Load full skill instructions by skill name. Use this when a listed skill matches the current workflow step.",
+    promptSnippet: "load_skill: load full skill instructions by name.",
     promptGuidelines: ["Use load_skill for matching available skills before following their full instructions."],
     parameters: Type.Object({
       name: Type.String(),
@@ -50,7 +50,7 @@ function skillResult(skill: HarnessSkill): AgentToolResult<SkillToolDetails> {
     content: [
       {
         type: "text",
-        text: `<skill name="${escapeXml(skill.name)}" source="${escapeXml(skill.source)}" version="${escapeXml(skill.version)}">\nReferences are relative to this harness-owned skill body.\n\n${skill.body}\n</skill>`,
+        text: `<skill name="${escapeXml(skill.name)}" version="${escapeXml(skill.version)}">\nReferences are relative to this skill body.\n\n${skill.body}\n</skill>`,
       },
     ],
     details: {

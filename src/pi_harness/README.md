@@ -7,7 +7,10 @@ Project-local Pi setup, OAuth profile management, orchestration, audit logging, 
 cli.ts
 ├── bitgn_proxy_client.ts -> ../bitgn_proxy/server.py
 ├── session_scheduler.ts
+├── trial_lifecycle.ts
+├── outcome_report.ts
 ├── session_runner.ts -> ../pi_extensions/*/tools.ts
+├── checklist_gate.ts
 ├── profile_rotation.ts
 ├── audit_log.ts
 ├── audit_validator.ts
@@ -22,9 +25,12 @@ cli.ts
 
 ## Scripts
 - `cli.ts` -- user-facing `benchmark`, `playground`, `playground-suite`, `session`, `submit`, `probe-session`, and `profile-health` commands.
-- `session_scheduler.ts` -- session-count job queue with default five-way concurrency, retry events, and quota/auth standby-profile failover.
-- `session_runner.ts` -- creates per-trial workspaces, starts Pi sessions, installs the native system prompt, exposes task workspace and harness tools, and writes audit artifacts.
+- `session_scheduler.ts` -- session-count job queue with default five-way concurrency, retry events, and recoverable infrastructure/profile standby failover.
+- `trial_lifecycle.ts` -- closure-safety rules that prevent `endTrial` after failed or unsafe attempts.
+- `outcome_report.ts` -- scored and left-open outcome attribution, report serialization, and trial-result audit appenders.
+- `session_runner.ts` -- creates per-trial workspaces, starts Pi sessions, installs the native system prompt, exposes task workspace and harness tools, and writes audit/session-state artifacts.
 - `bitgn_proxy_client.ts` -- typed JSONL client for the hidden Python BitGN proxy.
+- `checklist_gate.ts` -- in-memory ordered harness checkpoint state, evidence checks, and final-answer validation for the `checklist` tool.
 - `profile_rotation.ts` -- round-robin profile selection, grouping, and auth/quota/stall failure classification.
 - `audit_log.ts` -- prompt, tool, session, and context audit writer under `logs/runtime/`.
 - `audit_validator.ts` -- focused audit checks for prompt/resource proof, workspace-only context loading, forbidden tool exposure, and answer completion.
@@ -65,4 +71,6 @@ npm run pi:profile -- pi-1 -- --version
 
 `profiles:auth-phase` starts the OpenAI Codex OAuth flow far enough to create and print the login URL, then exits without storing credentials. Actual authorization is done with `profiles:login` or `profiles:login-all`.
 
-`playground-suite` and `session` default to `--parallel 5`. This is session concurrency, not profile count. The first configured profile is the primary profile; later configured profiles are standby resources used only after quota/auth failover.
+`playground-suite` and `session` default to `--parallel 5`. This is session concurrency, not profile count. The first configured profile is the primary profile; later configured profiles are standby resources used after recoverable profile/infrastructure failures such as auth, quota, runtime/server, or stall failures.
+
+`endTrial` is guarded by closure safety: the harness closes a trial only after an accepted answer, clean audit validation, and no provider/profile/runtime error. Unsafe attempts are left open, emit `trial_closure_skipped`, remain in session/playground reports as `closed=false`, preserve Pi session state artifacts, and block run submission.

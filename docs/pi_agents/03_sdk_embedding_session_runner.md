@@ -63,7 +63,7 @@ Harness держит два timeout:
 - `TRIAL_TIMEOUT_MS` -- общий потолок trial;
 - `STALL_TIMEOUT_MS` -- нет session events слишком долго.
 
-При timeout вызывается `session.abort()`, затем trial классифицируется через audit/error path. Если меняешь event subscription или tool streaming, проверяй, что watchdog по-прежнему видит активность.
+Оба значения в competition-mode не должны быть ниже baseline `BitGN-Competition`: 20 минут на trial. При timeout вызывается `session.abort()`, затем trial классифицируется через audit/error path. Если меняешь event subscription или tool streaming, проверяй, что watchdog по-прежнему видит активность.
 
 ## Не использовать SDK слепо
 
@@ -74,4 +74,3 @@ Upstream examples обычно показывают удобный default loade
 - [02_sessions_runtime_context.md](02_sessions_runtime_context.md)
 - [04_extensions_custom_tools.md](04_extensions_custom_tools.md)
 - [07_events_rpc_json_logs.md](07_events_rpc_json_logs.md)
-

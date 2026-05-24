@@ -1,37 +1,42 @@
-import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { ensureDir, writeJson } from "../shared/fs.js";
+import { ensureDir } from "../shared/fs.js";
 import { formatRuntimeLog } from "../shared/logging.js";
 import { AuditLogger } from "./audit_log.js";
-import { BitgnProxyClient, type TrialInfo, type TrialResult } from "./bitgn_proxy_client.js";
+import { BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { harnessConfigFromEnv, type HarnessConfig } from "./config.js";
 import { classifyFailure, isRedispatchableFailure, profileHasAuth, ProfileRoundRobin, type FailureClass } from "./profile_rotation.js";
 import { type ProfileId, assertProfileId } from "./profile_config.js";
 import { runTrialSession, type TrialRunOutcome } from "./session_runner.js";
 import { assertSessionSubmittable } from "./session_submission.js";
 import { auditEventsHaveSuccessfulAnswer, auditLogHasSuccessfulSideEffect } from "./audit_validator.js";
+import { isTrialClosureSafe, trialClosureBlocker } from "./trial_lifecycle.js";
+import {
+  appendTrialClosureSkipped,
+  appendTrialResult,
+  formatScoreSummary,
+  formatScoredOutcome,
+  formatUnscoredOutcome,
+  isScoredTrialOutcome,
+  reportedOutcomeFromFinal,
+  reportedOutcomesFromFinals,
+  withTrialResult,
+  writeOutcomeReport,
+  type PlaygroundSuiteOutcome,
+  type ReportedTrialOutcome,
+  type ScoredTrialOutcome,
+} from "./outcome_report.js";
 import {
   parseSchedulerParallelOption,
   runScheduledJobs,
   type ScheduledJob,
   type ScheduledJobFinal,
-  type SchedulerAttemptAttribution,
   type SchedulerEvent,
   type SchedulerJobResult,
 } from "./session_scheduler.js";
 
 type Command = "benchmark" | "playground" | "playground-suite" | "session" | "submit" | "probe-session" | "profile-health";
-
-type ScoredTrialOutcome = TrialRunOutcome & {
-  score?: number;
-  scoreAvailable: boolean;
-  scoreDetail: string[];
-  state: number;
-  attempt?: number;
-  retryReasons?: string[];
-  profileAttempts?: SchedulerAttemptAttribution[];
-};
 
 type ParsedArgs = {
   command: Command;
@@ -114,7 +119,7 @@ async function cmdPlayground(config: HarnessConfig, proxy: BitgnProxyClient, arg
   const primaryProfile = optionProfile(args, config.profiles[0]);
   const profiles = new ProfileRoundRobin([primaryProfile, ...config.profiles.filter((profile) => profile !== primaryProfile)]);
   const outcome = await runPlaygroundTaskWithRetries(config, proxy, taskId, profiles, "playground");
-  console.log(formatScoredOutcome(outcome));
+  console.log(isScoredTrialOutcome(outcome) ? formatScoredOutcome(outcome) : formatUnscoredOutcome(outcome));
   if (outcome.error && profiles.isExhausted && isRedispatchableFailure(classifyFailure(outcome.error))) {
     throw new Error(`all profiles exhausted after ${outcome.profileId}: ${outcome.error}`);
   }
@@ -126,7 +131,7 @@ async function runPlaygroundTaskWithRetries(
   taskId: string,
   profiles: ProfileRoundRobin,
   label: string,
-): Promise<ScoredTrialOutcome> {
+): Promise<PlaygroundSuiteOutcome> {
   let lastOutcome: TrialRunOutcome | undefined;
   let lastScored: ScoredTrialOutcome | undefined;
   for (let attempt = 1; attempt <= config.maxRetries; attempt += 1) {
@@ -134,6 +139,23 @@ async function runPlaygroundTaskWithRetries(
     const trial = await proxy.startPlayground(config.benchmarkId, taskId);
     const outcome = await runOneAttempt(config, proxy, trial, profileId, `${label}_attempt${attempt}`);
     lastOutcome = outcome;
+    const unscoredRetryReason = await retryReasonForAttempt(outcome);
+    const closureBlocker = trialClosureBlocker(outcome);
+    if (closureBlocker) {
+      await appendTrialClosureSkipped(outcome, closureBlocker);
+      if (unscoredRetryReason) {
+        console.log(`retrying task=${taskId} profile=${profileId} reason=${unscoredRetryReason} audit=${outcome.auditPath}`);
+      } else {
+        console.log(`trial_left_open task=${taskId} profile=${profileId} reason=${closureBlocker} audit=${outcome.auditPath}`);
+      }
+      if (outcome.error && isRedispatchableFailure(classifyFailure(outcome.error))) {
+        profiles.markExhausted(profileId);
+      }
+      if (!unscoredRetryReason || profiles.isExhausted || attempt === config.maxRetries) {
+        return outcome;
+      }
+      continue;
+    }
     const result = await proxy.endTrial(trial.trial_id);
     await appendTrialResult(outcome, result);
     const scored = withTrialResult(outcome, result);
@@ -143,14 +165,14 @@ async function runPlaygroundTaskWithRetries(
       return scored;
     }
     console.log(`retrying task=${taskId} profile=${profileId} reason=${retryReason} audit=${outcome.auditPath}`);
-    if (outcome.error) {
+    if (outcome.error && isRedispatchableFailure(classifyFailure(outcome.error))) {
       profiles.markExhausted(profileId);
     }
     if (profiles.isExhausted || attempt === config.maxRetries) {
       return scored;
     }
   }
-  return lastScored ?? fail(`playground task did not run: ${taskId}`);
+  return lastScored ?? lastOutcome ?? fail(`playground task did not run: ${taskId}`);
 }
 
 async function cmdPlaygroundSuite(config: HarnessConfig, args: ParsedArgs): Promise<void> {
@@ -184,7 +206,7 @@ async function cmdPlaygroundSuite(config: HarnessConfig, args: ParsedArgs): Prom
         schedulerEvents.push(event);
       },
     });
-    const outcomes = scoredOutcomesFromFinals(finals);
+    const outcomes = reportedOutcomesFromFinals(finals);
 
     await writeOutcomeReport(config, reportId, suiteName, "playground-suite", outcomes, schedulerEvents);
     console.log(formatScoreSummary(outcomes));
@@ -209,7 +231,7 @@ async function cmdSession(config: HarnessConfig, args: ParsedArgs): Promise<void
     console.log(`parallel_sessions: ${Math.max(1, Math.min(parallel, run.trial_ids.length || 1))}`);
 
     const jobs = run.trial_ids.map((trialId) => createSessionJob(config, run.run_id, trialId));
-    const scoredByJobId = new Map<string, ScoredTrialOutcome>();
+    const reportedByJobId = new Map<string, ReportedTrialOutcome>();
     const finals = await runScheduledJobs({
       jobs,
       profiles: config.profiles,
@@ -219,26 +241,26 @@ async function cmdSession(config: HarnessConfig, args: ParsedArgs): Promise<void
         schedulerEvents.push(event);
       },
       onJobFinal: async (final) => {
-        const scored = await scoreSessionFinal(config, final);
-        if (scored) {
-          scoredByJobId.set(final.jobId, scored);
-          console.log(formatScoredOutcome(scored));
+        const reported = await scoreSessionFinal(config, final);
+        if (reported) {
+          reportedByJobId.set(final.jobId, reported);
+          console.log(isScoredTrialOutcome(reported) ? formatScoredOutcome(reported) : formatUnscoredOutcome(reported));
         }
       },
     });
     const allOutcomes = finals.flatMap((final) => {
-      const scored = scoredByJobId.get(final.jobId);
-      return scored ? [scored] : [];
+      const reported = reportedByJobId.get(final.jobId);
+      return reported ? [reported] : [];
     });
 
     await writeOutcomeReport(config, run.run_id, runName, "session", allOutcomes, schedulerEvents);
     assertSessionSubmittable(run.trial_ids, allOutcomes);
-    const submit = await proxy.submitRun(run.run_id, true);
+    const submit = await proxy.submitRun(run.run_id, false);
     console.log(`submitted: run_id=${submit.run_id} state=${submit.state}`);
   });
 }
 
-function createPlaygroundSuiteJob(config: HarnessConfig, suiteName: string, taskId: string): ScheduledJob<ScoredTrialOutcome> {
+function createPlaygroundSuiteJob(config: HarnessConfig, suiteName: string, taskId: string): ScheduledJob<PlaygroundSuiteOutcome> {
   return {
     id: taskId,
     label: `playground:${taskId}`,
@@ -246,6 +268,17 @@ function createPlaygroundSuiteJob(config: HarnessConfig, suiteName: string, task
       return withProxy(config, async (proxy) => {
         const trial = await proxy.startPlayground(config.benchmarkId, taskId);
         const outcome = await runOneAttempt(config, proxy, trial, profileId, `playground_suite_${suiteName}_attempt${attempt}`);
+        const unscoredRetryReason = await retryReasonForAttempt(outcome);
+        const closureBlocker = trialClosureBlocker(outcome);
+        if (closureBlocker) {
+          await appendTrialClosureSkipped(outcome, closureBlocker);
+          if (unscoredRetryReason) {
+            console.log(`retrying task=${taskId} profile=${profileId} reason=${unscoredRetryReason} audit=${outcome.auditPath}`);
+          } else {
+            console.log(`trial_left_open task=${taskId} profile=${profileId} reason=${closureBlocker} audit=${outcome.auditPath}`);
+          }
+          return schedulerResultForOutcome(outcome, unscoredRetryReason);
+        }
         const result = await proxy.endTrial(trial.trial_id);
         await appendTrialResult(outcome, result);
         const scored = withTrialResult(outcome, result);
@@ -301,45 +334,31 @@ function failureClassForRetry(outcome: TrialRunOutcome, retryReason: string): Fa
   return "task";
 }
 
-function scoredOutcomesFromFinals(finals: Array<ScheduledJobFinal<ScoredTrialOutcome>>): ScoredTrialOutcome[] {
-  return finals.flatMap((final) => (final.value ? [attachSchedulerAttribution(final.value, final)] : []));
-}
-
 async function scoreSessionFinal(
   config: HarnessConfig,
   final: ScheduledJobFinal<TrialRunOutcome>,
-): Promise<ScoredTrialOutcome | undefined> {
+): Promise<ReportedTrialOutcome | undefined> {
   const outcome = final.value;
   if (!outcome) {
     return undefined;
+  }
+  const closureBlocker = final.completed ? trialClosureBlocker(outcome) : final.error ?? "scheduler_failed";
+  if (closureBlocker || !isTrialClosureSafe(outcome)) {
+    const reason = closureBlocker || "unsafe_to_close";
+    await appendTrialClosureSkipped(outcome, reason);
+    return reportedOutcomeFromFinal(outcome, final, reason);
   }
   const scored = await withProxy(config, async (proxy) => {
     const result = await proxy.endTrial(outcome.trialId);
     await appendTrialResult(outcome, result);
     return withTrialResult(outcome, result);
   });
-  return attachSchedulerAttribution(scored, final);
-}
-
-function attachSchedulerAttribution<T extends TrialRunOutcome>(
-  outcome: T,
-  final: ScheduledJobFinal<unknown>,
-): T & {
-  attempt: number;
-  retryReasons: string[];
-  profileAttempts: SchedulerAttemptAttribution[];
-} {
-  return {
-    ...outcome,
-    attempt: final.attempts,
-    retryReasons: final.retryReasons,
-    profileAttempts: final.profileAttempts,
-  };
+  return reportedOutcomeFromFinal(scored, final);
 }
 
 async function cmdSubmit(proxy: BitgnProxyClient, args: ParsedArgs): Promise<void> {
   const runId = stringOption(args, "run-id");
-  const result = await proxy.submitRun(runId, true);
+  const result = await proxy.submitRun(runId, false);
   console.log(`run_id: ${result.run_id}`);
   console.log(`state: ${result.state}`);
 }
@@ -396,54 +415,6 @@ async function runOneAttempt(
   const audit = new AuditLogger(config.runtimeLogsDir, `${label}_${trial.task_id}_${profileId}`);
   await audit.init();
   return runTrialSession({ config, proxy, trial, profileId, audit });
-}
-
-async function writeOutcomeReport(
-  config: HarnessConfig,
-  reportId: string,
-  runName: string,
-  mode: "session" | "playground-suite",
-  outcomes: ScoredTrialOutcome[],
-  schedulerEvents: SchedulerEvent[] = [],
-): Promise<void> {
-  const reportDir = join(config.logsDir, "sessions");
-  await ensureDir(reportDir);
-  const jsonPath = join(reportDir, `${reportId}.json`);
-  const tsvPath = join(reportDir, `${reportId}.tsv`);
-  await writeJson(jsonPath, {
-    report_id: reportId,
-    run_name: runName,
-    mode,
-    timestamp: new Date().toISOString(),
-    summary: summarizeOutcomes(outcomes),
-    scheduler_events: schedulerEvents,
-    outcomes,
-  });
-  const rows = [
-    "task_id\ttrial_id\tprofile\tattempt\tretry_reasons\tscore\tscore_available\tstate\tanswered\taudit_ok\terror\taudit\tscore_detail",
-  ];
-  for (const outcome of outcomes) {
-    rows.push(
-      [
-        outcome.taskId,
-        outcome.trialId,
-        outcome.profileId,
-        String(outcome.attempt ?? 1),
-        (outcome.retryReasons ?? []).join("|"),
-        outcome.score === undefined ? "" : String(outcome.score),
-        String(outcome.scoreAvailable),
-        String(outcome.state),
-        String(outcome.answered),
-        String(outcome.validation.ok),
-        (outcome.error ?? "").replace(/\s+/g, " "),
-        outcome.auditPath,
-        outcome.scoreDetail.join(" | ").replace(/\s+/g, " "),
-      ].join("\t"),
-    );
-  }
-  await writeFile(tsvPath, `${rows.join("\n")}\n`);
-  console.log(`session_report: ${jsonPath}`);
-  console.log(`session_tsv: ${tsvPath}`);
 }
 
 async function requireHealthyProfiles(config: HarnessConfig, args: ParsedArgs): Promise<void> {
@@ -560,7 +531,7 @@ async function readRecentReportObservations(config: HarnessConfig, cutoffMs: num
       const score = numberField(outcome, "score");
       const answered = booleanField(outcome, "answered") ?? false;
       const auditOk = typeof validation.ok === "boolean" ? validation.ok : undefined;
-      const reason = stringField(outcome, "error") || stringArrayField(outcome, "scoreDetail").join(" | ");
+      const reason = stringField(outcome, "error") || stringField(outcome, "closureSkippedReason") || stringArrayField(outcome, "scoreDetail").join(" | ");
       observations.push({
         profileId,
         storedAuth: false,
@@ -663,24 +634,6 @@ function auditOkField(event: Record<string, unknown> | undefined): boolean | und
   return typeof ok === "boolean" ? ok : undefined;
 }
 
-function formatScoredOutcome(outcome: ScoredTrialOutcome): string {
-  const scoreText = outcome.score === undefined ? "hidden" : outcome.score.toFixed(3);
-  const errorText = outcome.error ? ` error=${outcome.error}` : "";
-  const validationText = outcome.validation.ok ? "audit=ok" : `audit_findings=${outcome.validation.findings.length}`;
-  const detail = outcome.scoreDetail.length > 0 ? ` detail=${outcome.scoreDetail.join(" | ")}` : "";
-  return `task=${outcome.taskId} trial=${outcome.trialId} profile=${outcome.profileId} score=${scoreText} answered=${outcome.answered} ${validationText} audit=${outcome.auditPath}${errorText}${detail}`;
-}
-
-function scoreFromResult(result: { score: number; score_available?: boolean }): number | undefined {
-  if (result.score_available === false) {
-    return undefined;
-  }
-  if (Number.isFinite(result.score)) {
-    return result.score;
-  }
-  return undefined;
-}
-
 async function retryReasonForAttempt(outcome: TrialRunOutcome): Promise<string | undefined> {
   const reason = retryReasonForCompletedAttempt(outcome);
   if (!reason || !(await auditLogHasSuccessfulSideEffect(outcome.auditPath))) {
@@ -692,7 +645,7 @@ async function retryReasonForAttempt(outcome: TrialRunOutcome): Promise<string |
 function retryReasonForCompletedAttempt(outcome: TrialRunOutcome): string | undefined {
   if (outcome.error) {
     const kind = classifyFailure(outcome.error);
-    return isRedispatchableFailure(kind) ? kind : undefined;
+    return isRedispatchableFailure(kind) ? kind : "attempt_error";
   }
   if (!outcome.answered) {
     return "missing_answer";
@@ -706,66 +659,6 @@ function retryReasonForCompletedAttempt(outcome: TrialRunOutcome): string | unde
 
 function retryReasonForScoredAttempt(outcome: ScoredTrialOutcome): string | undefined {
   return retryReasonForCompletedAttempt(outcome);
-}
-
-function withTrialResult(outcome: TrialRunOutcome, result: TrialResult): ScoredTrialOutcome {
-  const score = scoreFromResult(result);
-  return {
-    ...outcome,
-    validation: validationWithTrialResult(outcome, result),
-    ...(score === undefined ? {} : { score }),
-    scoreAvailable: result.score_available ?? score !== undefined,
-    scoreDetail: result.score_detail,
-    state: result.state,
-  };
-}
-
-function validationWithTrialResult(outcome: TrialRunOutcome, result: TrialResult): TrialRunOutcome["validation"] {
-  if (outcome.answered || outcome.validation.findings.some((finding) => finding.code === "missing_answer")) {
-    return outcome.validation;
-  }
-  const noAnswerDetail = result.score_detail.some((detail) => /no answer/i.test(detail));
-  if (!noAnswerDetail) {
-    return outcome.validation;
-  }
-  return {
-    ok: false,
-    findings: [
-      ...outcome.validation.findings,
-      { severity: "P2", code: "missing_answer", message: "trial ended without native answer tool call" },
-    ],
-  };
-}
-
-function summarizeOutcomes(outcomes: ScoredTrialOutcome[]): Record<string, unknown> {
-  const score = outcomes.reduce((sum, outcome) => sum + (outcome.score ?? 0), 0);
-  return {
-    total: outcomes.length,
-    answered: outcomes.filter((outcome) => outcome.answered).length,
-    audit_ok: outcomes.filter((outcome) => outcome.validation.ok).length,
-    errors: outcomes.filter((outcome) => outcome.error).length,
-    score,
-    score_text: `${score.toFixed(3)}/${outcomes.length}`,
-  };
-}
-
-function formatScoreSummary(outcomes: ScoredTrialOutcome[]): string {
-  const summary = summarizeOutcomes(outcomes);
-  return `score_summary: ${summary.score_text} answered=${summary.answered}/${summary.total} audit_ok=${summary.audit_ok}/${summary.total} errors=${summary.errors}`;
-}
-
-async function appendTrialResult(outcome: TrialRunOutcome, result: TrialResult): Promise<void> {
-  await appendFile(
-    outcome.auditPath,
-    `${JSON.stringify({
-      timestamp: new Date().toISOString(),
-      type: "trial_result",
-      score_available: result.score_available ?? scoreFromResult(result) !== undefined,
-      score: result.score,
-      score_detail: result.score_detail,
-      state: result.state,
-    })}\n`,
-  );
 }
 
 function parseArgs(argv: string[]): ParsedArgs {

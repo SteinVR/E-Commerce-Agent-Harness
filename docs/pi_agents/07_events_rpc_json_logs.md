@@ -38,7 +38,7 @@ Harness считает trial answered, когда:
 - `errorMessage`;
 - diagnostics error message.
 
-Если provider error есть и `answer` не был успешно вызван, trial падает с этой ошибкой. Это нужно, чтобы quota/auth/model failures не выглядели как обычный no-answer.
+Если provider error есть и `answer` не был успешно вызван, trial падает с этой ошибкой. Это нужно, чтобы quota/auth/runtime/server/model failures не выглядели как обычный no-answer и не закрывались через `endTrial`.
 
 ## RPC/JSON modes
 
@@ -70,10 +70,11 @@ npm run pi:profile -- pi-2 -- --mode json "List files" 2>/dev/null | jq -c 'sele
 
 Если нет `session_resources`, нельзя доказать context isolation. Если нет `active_tools`, нельзя доказать, что shell/local tools не попали agent-visible surface.
 
+Если trial нельзя безопасно закрыть, audit пишет `trial_closure_skipped`, а session/playground report сохраняет outcome как `closed=false` с closure reason, audit path, scheduler attempts и Pi session state fields. Такие строки нужны для диагностики и не являются сабмитом.
+
 ## Связи
 
 - [02_sessions_runtime_context.md](02_sessions_runtime_context.md)
 - [03_sdk_embedding_session_runner.md](03_sdk_embedding_session_runner.md)
 - [04_extensions_custom_tools.md](04_extensions_custom_tools.md)
 - [08_bitgn_pi_integration_notes.md](08_bitgn_pi_integration_notes.md)
-

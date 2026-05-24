@@ -7,6 +7,8 @@ export type SessionSubmissionOutcome = {
   answered: boolean;
   validation: AuditValidationResult;
   error?: string;
+  closed?: boolean;
+  closureSkippedReason?: string;
 };
 
 export function sessionSubmissionBlockers(expectedTrialIds: string[], outcomes: SessionSubmissionOutcome[]): string[] {
@@ -37,6 +39,10 @@ export function assertSessionSubmittable(expectedTrialIds: string[], outcomes: S
 }
 
 function outcomeSubmissionBlocker(outcome: SessionSubmissionOutcome): string | undefined {
+  if (outcome.closed === false) {
+    return `left_open:${outcome.taskId}:${outcome.trialId}:${outcome.closureSkippedReason ?? "unknown"}`;
+  }
+
   if (outcome.error) {
     const kind = classifyFailure(outcome.error);
     if (isRedispatchableFailure(kind)) {

@@ -62,15 +62,25 @@ Tasks are organized in **waves**. Waves execute sequentially; tasks within a wav
 - [x] Skills are harness-owned resources, not files read through task-data tools.
 - [x] Procedural rules are enforced by runtime hooks/gates and visible in audit.
 - [x] Default session concurrency is `5`, configurable by flag, and independent of profile count.
-- [x] Standby profiles activate only for quota/auth failover.
+- [x] Standby profiles activate for recoverable profile/infrastructure failover, including auth, quota, runtime/server, and stall failures.
 - [x] Targeted playground smokes pass after the redesign.
+
+### Wave 3.5: Planning and Checklist Discipline
+
+- [x] [W35A](./specs/SPEC_W35A.md) Upgrade `todo` into a Codex-like soft planning tool with strict plan-shape invariants and audit snapshots.
+- [x] [W35B](./specs/SPEC_W35B.md) Add a separate harness-owned `checklist` extension for mandatory ordered procedural checkpoints.
+
+**Wave DoD:**
+- [x] The solver has a soft planning tool that mirrors Codex `update_plan` semantics where PI allows it.
+- [x] The solver has a separate hard checklist mechanism for harness-owned required steps.
+- [x] Soft plan state cannot be mistaken for task evidence, task refs, or procedural gate completion.
+- [x] Hard checklist completion is backed by audit-visible evidence and blocks final answer when required checkpoints are incomplete.
+- [x] Existing outcome-before-mutation gates remain the mutation authority; checklist integrates with them instead of duplicating mutation permission logic.
+- [x] Targeted smoke tests cover plan invariants, checklist ordering, required evidence, answer blocking, and audit validation.
 
 ### Wave 4: Dev Score Acceptance Loop
 
-- [ ] [W4A] Run full `bitgn/pac1-dev` session baseline.
-- [ ] [W4B] Analyze failures by task template and failure mode.
-- [ ] [W4C] Apply minimal AGENTS.md/skill/tooling corrections.
-- [ ] [W4D] Repeat dev sessions until score is `>40/43`.
+- [ ] [W4A] Run full `bitgn/pac1-dev` session baseline. Do extensive post-mortem analysis if the baseline score is below `40/43`.
 
 **Wave DoD:**
 - [ ] Best recorded dev score is above `40/43`.

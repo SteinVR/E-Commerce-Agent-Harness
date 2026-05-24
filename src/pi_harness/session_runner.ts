@@ -11,11 +11,13 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { createBitgnTrialTools } from "../pi_extensions/bitgn_trial_tools/tools.js";
+import { createChecklistTool } from "../pi_extensions/checklist/tools.js";
 import { createLoadSkillTool } from "../pi_extensions/harness_skills/tools.js";
 import { createTodoTool } from "../pi_extensions/todo/tools.js";
 import { snapshotTextFiles } from "../shared/fs.js";
 import { summarizeError } from "../shared/logging.js";
 import { type AuditLogger } from "./audit_log.js";
+import { ChecklistGate } from "./checklist_gate.js";
 import { auditLogHasSuccessfulAnswer, validateAuditLog, type AuditValidationResult } from "./audit_validator.js";
 import { type BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { type HarnessConfig } from "./config.js";
@@ -32,6 +34,8 @@ export type TrialRunOutcome = {
   elapsedMs: number;
   auditPath: string;
   workspacePath: string;
+  sessionId?: string;
+  sessionFile?: string;
   answered: boolean;
   validation: AuditValidationResult;
   error?: string;
@@ -48,6 +52,8 @@ export async function runTrialSession(options: {
   const startedAt = Date.now();
   const workspace = await prepareWorkspace(config.runtimeTemplateDir, config.workspacesRoot, `${trial.task_id}_${profileId}`);
   let session: AgentSession | undefined;
+  let sessionId: string | undefined;
+  let sessionFile: string | undefined;
   let answered = false;
   let providerError: string | undefined;
   const pendingAuditEvents: Promise<void>[] = [];
@@ -96,6 +102,8 @@ export async function runTrialSession(options: {
     await resourceLoader.reload();
 
     const outcomeGate = new OutcomeGate();
+    const checklistGate = new ChecklistGate(audit);
+    await checklistGate.seed();
     const customTools = [
       createLoadSkillTool(skillRegistry, audit),
       ...createBitgnTrialTools({
@@ -103,7 +111,9 @@ export async function runTrialSession(options: {
         audit,
         harnessUrl: trial.harness_url,
         outcomeGate,
+        checklistGate,
       }),
+      createChecklistTool(audit, checklistGate),
       createTodoTool(audit),
     ];
     const toolNames = customTools.map((tool) => tool.name);
@@ -125,12 +135,15 @@ export async function runTrialSession(options: {
       })
     ).session;
     session.state.systemPrompt = systemPrompt;
+    sessionId = session.sessionId;
+    sessionFile = session.sessionFile;
 
     await audit.event({
       type: "session_resources",
       agents_files: resourceLoader.getAgentsFiles().agentsFiles.map((file) => ({ path: file.path, bytes: file.content.length })),
       skills: resourceLoader.getSkills().skills.map((skill) => ({ name: skill.name, file_path: skill.filePath })),
     });
+    await audit.event({ type: "pi_session_state", session_id: sessionId, session_file: sessionFile });
     await audit.event({ type: "skill_manifest", skills: skillRegistry.manifest() });
     await audit.event({ type: "active_tools", tools: session.getActiveToolNames() });
     await audit.event({ type: "system_prompt_assembled", prompt: session.systemPrompt });
@@ -167,6 +180,8 @@ export async function runTrialSession(options: {
       elapsedMs: Date.now() - startedAt,
       auditPath: audit.jsonlPath,
       workspacePath: workspace.path,
+      ...(sessionId ? { sessionId } : {}),
+      ...(sessionFile ? { sessionFile } : {}),
       answered,
       validation,
     };
@@ -181,11 +196,24 @@ export async function runTrialSession(options: {
       elapsedMs: Date.now() - startedAt,
       auditPath: audit.jsonlPath,
       workspacePath: workspace.path,
+      ...(sessionId ? { sessionId } : {}),
+      ...(sessionFile ? { sessionFile } : {}),
       answered,
       validation,
       error: summarizeError(error),
     };
   } finally {
+    if (session) {
+      await audit
+        .saveArtifact(`pi_session_state_${trial.task_id}.json`, {
+          session_id: session.sessionId,
+          session_file: session.sessionFile,
+          leaf_id: session.sessionManager.getLeafId(),
+          entries: session.sessionManager.getEntries(),
+          messages: session.messages,
+        })
+        .catch((error) => audit.event({ type: "pi_session_state_save_error", error: summarizeError(error) }).catch(() => undefined));
+    }
     if (session) {
       session.dispose();
     }

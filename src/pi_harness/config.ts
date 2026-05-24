@@ -11,8 +11,9 @@ import {
 
 export const DEFAULT_BENCHMARK_ID = "bitgn/pac1-dev";
 export const DEFAULT_BITGN_HOST = "https://api.bitgn.com";
-export const DEFAULT_TRIAL_TIMEOUT_MS = 20 * 60 * 1000;
-export const DEFAULT_STALL_TIMEOUT_MS = 3 * 60 * 1000;
+export const BASELINE_TRIAL_TIMEOUT_MS = 20 * 60 * 1000;
+export const DEFAULT_TRIAL_TIMEOUT_MS = BASELINE_TRIAL_TIMEOUT_MS;
+export const DEFAULT_STALL_TIMEOUT_MS = BASELINE_TRIAL_TIMEOUT_MS;
 export const DEFAULT_MAX_RETRIES = 3;
 export const DEFAULT_PROFILE_IDS: ProfileId[] = ["pi-2"];
 
@@ -49,8 +50,8 @@ export function harnessConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Harn
     thinkingLevel: env.PI_THINKING || DEFAULT_THINKING,
     profiles,
     parallelProfileGroups: parseProfileGroups(env.PI_PROFILE_GROUPS, profiles),
-    trialTimeoutMs: parsePositiveInt(env.TRIAL_TIMEOUT_MS, DEFAULT_TRIAL_TIMEOUT_MS),
-    stallTimeoutMs: parsePositiveInt(env.STALL_TIMEOUT_MS, DEFAULT_STALL_TIMEOUT_MS),
+    trialTimeoutMs: parsePositiveIntAtLeast(env.TRIAL_TIMEOUT_MS, DEFAULT_TRIAL_TIMEOUT_MS, BASELINE_TRIAL_TIMEOUT_MS),
+    stallTimeoutMs: parsePositiveIntAtLeast(env.STALL_TIMEOUT_MS, DEFAULT_STALL_TIMEOUT_MS, BASELINE_TRIAL_TIMEOUT_MS),
     maxRetries: parsePositiveInt(env.MAX_RETRIES, DEFAULT_MAX_RETRIES),
     logsDir: join(root, "logs"),
     runtimeLogsDir: join(root, "logs", "runtime"),
@@ -86,4 +87,8 @@ function parsePositiveInt(input: string | undefined, fallback: number): number {
   }
   const value = Number.parseInt(input, 10);
   return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function parsePositiveIntAtLeast(input: string | undefined, fallback: number, minimum: number): number {
+  return Math.max(parsePositiveInt(input, fallback), minimum);
 }

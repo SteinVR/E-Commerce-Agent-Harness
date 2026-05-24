@@ -9,7 +9,7 @@ const FAILURE_PATTERNS: Array<[FailureClass, RegExp]> = [
   ["quota", /rate.?limit|429|too many requests|quota|usage.?limit/i],
   ["auth", /unauthorized|authentication|invalid.*token|invalid.*credential|401|expired|revoked/i],
   ["stall", /timeout|timed out|watchdog|stall/i],
-  ["runtime", /proxy|connect|network|ECONN|ENOTFOUND|ETIMEDOUT/i],
+  ["runtime", /proxy|connect|network|server|service unavailable|bad gateway|gateway timeout|internal error|5\d\d|ECONN|ENOTFOUND|ETIMEDOUT/i],
 ];
 
 export class ProfileRoundRobin {
@@ -61,7 +61,7 @@ export function isRedispatchableFailure(kind: FailureClass): boolean {
 }
 
 export function isProfileFailoverFailure(kind: FailureClass): boolean {
-  return kind === "auth" || kind === "quota";
+  return kind === "auth" || kind === "quota" || kind === "stall" || kind === "runtime";
 }
 
 export async function profileHasAuth(profileId: ProfileId): Promise<boolean> {

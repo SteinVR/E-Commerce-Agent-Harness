@@ -75,8 +75,18 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 - Concurrency is session-based, not profile-based.
 - One healthy primary profile may run many concurrent task sessions.
 - Default concurrency is `5` sessions and must be configurable by CLI flag.
-- Standby profiles stay queued and take over when the primary profile hits quota/auth limits.
+- Standby profiles stay queued for normal work and take over on recoverable profile/infrastructure failures, including auth, quota, runtime/server, and stall failures.
 - Profile count must not cap normal session parallelism.
+
+#### Trial Lifecycle Safety
+
+- `endTrial` is a scoring/closure operation and must only run after a closure-safe attempt: accepted `answer`, clean audit validation, and no provider/profile/runtime error.
+- If a profile, quota, auth, server/runtime, stall, provider, or unknown attempt error occurs, the trial must be left open and the run must not be submitted.
+- Failed or unsafe attempts must preserve enough state for post-mortem or manual recovery: audit path, workspace snapshots, Pi session id/file path, and a persisted Pi session-state artifact.
+- Session and playground-suite reports must retain unsafe final attempts as left-open outcomes with closure reason, scheduler attempt attribution, audit path, Pi session id, and Pi session file path; reporting must not silently drop an unclosed trial.
+- Retries may continue from the same open trial when safe. If retrying would risk duplicating already-applied task side effects, the harness must stop retrying that trial, leave it open, log `trial_closure_skipped`, and block run submission.
+- `submitRun` must not be forced by default. Submission is allowed only after every expected trial has a closure-safe scored outcome and clean audit.
+- Harness timeouts must not be shorter than the inherited BitGN-Competition baseline of 20 minutes per trial. Any stall watchdog default or configured floor must be at least that baseline unless the user explicitly approves a lower competition-mode timeout.
 
 ---
 
@@ -104,8 +114,8 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
    - harness tools such as internal todo,
    - no local shell/file tools for task data.
 6. Agent solves the task using native trial tools and must finish through the native `answer` tool.
-7. Harness ends the trial and writes logs.
-8. Session orchestration runs configured parallel sessions through the primary healthy profile and uses standby profiles for quota/auth failover.
+7. Harness ends the trial only after a closure-safe attempt; otherwise it leaves the trial open, preserves agent state, writes logs, and blocks submission.
+8. Session orchestration runs configured parallel sessions through the primary healthy profile and uses standby profiles for recoverable profile/infrastructure failover.
 9. User runs full `bitgn/pac1-dev` sessions, studies failed tasks, and updates prompt/skills/tooling.
 
 ---
@@ -148,6 +158,7 @@ The initial PCM tool surface is:
 | `mkdir` | Create a task workspace directory. |
 | `move` | Move or rename a task workspace path. |
 | `answer` | Submit final task answer, outcome, and refs. |
+| `checklist` | Maintain the harness-owned ordered checkpoint list for mandatory procedural evidence. |
 
 These names intentionally overlap with familiar file-operation verbs. The trial agent should not receive Pi built-in `read`, `write`, `grep`, `find`, `ls`, or `bash` for solving BitGN tasks, because those would target the local workspace and recreate the old "local vs remote" confusion.
 
@@ -196,7 +207,7 @@ Responsibilities:
 Registers the trial tools in Pi.
 
 Responsibilities:
-- expose `context`, `tree`, `list`, `read`, `search`, `find`, `write`, `delete`, `mkdir`, `move`, `answer`,
+- expose `context`, `tree`, `list`, `read`, `search`, `find`, `write`, `delete`, `mkdir`, `move`, `answer`, `checklist`,
 - validate arguments with strict schemas,
 - normalize path arguments where useful,
 - attach prompt snippets/guidelines that name each tool explicitly,
@@ -227,7 +238,7 @@ Owns ChatGPT OAuth profile selection and failover.
 Responsibilities:
 - map profile names to Pi auth storage paths,
 - rotate profile groups,
-- detect auth/quota failures,
+- detect auth/quota/runtime/server/stall failures,
 - support mid-trial watchdog-based re-dispatch instead of only between-trial retry.
 
 ---
@@ -243,6 +254,7 @@ src/
 │   └── skills/                 # Harness-owned split skill bodies
 ├── pi_extensions/
 │   ├── bitgn_trial_tools/       # Native BitGN tool extension
+│   ├── checklist/              # Harness checklist extension
 │   ├── harness_skills/          # load_skill harness extension
 │   └── todo/                    # Internal todo extension
 ├── bitgn_proxy/                 # Python BitGN RPC proxy
@@ -292,7 +304,7 @@ The exact physical layout may be adjusted during W1B if Pi package discovery imp
 | Workspace isolation | Every trial gets a fresh generated workspace. |
 | Auth/profile handling | Multiple ChatGPT OAuth profiles can be selected and rotated. |
 | Observability | Per-trial prompts, tool calls, answers, score details, and errors are logged. |
-| Failure handling | Quota/auth/stall failures are detected clearly and can be retried on another profile. |
+| Failure handling | Auth/quota/runtime/server/stall failures are detected clearly, unsafe trials are left open, agent state is preserved, and recoverable infrastructure failures can fail over to another profile. |
 
 ---
 

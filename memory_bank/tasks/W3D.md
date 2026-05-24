@@ -7,9 +7,10 @@
   - default session concurrency is `5`;
   - `--parallel <n>` overrides session concurrency;
   - normal jobs run on the first configured primary profile;
-  - standby profiles activate only for `auth`/`quota` failure classes;
+  - standby profiles initially activated only for `auth`/`quota` failure classes;
   - non-profile retries, such as `missing_answer`, retry on the active profile without failover;
   - structured scheduler events cover queue, assignment, retry, profile failover, completion, and failure.
+- Post-W3D correction on 2026-05-23: architecture now requires standby failover for recoverable profile/infrastructure failures beyond auth/quota, including runtime/server and stall failures, and trial lifecycle safety blocks `endTrial`/submission for unsafe attempts while preserving Pi session state.
 - Rewired `playground-suite` and `session` from profile-group distribution to session-count scheduler jobs.
 - Reports now include scheduler events plus per-outcome attempt/retry/profile attribution.
 - Self-review fix: scheduler supports an `onJobFinal` hook so official `session` jobs call `endTrial` and record score immediately after each terminal job, instead of waiting for the whole queue to finish.

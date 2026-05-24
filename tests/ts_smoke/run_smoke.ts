@@ -5,26 +5,34 @@ import { join } from "node:path";
 import { writeJson } from "../../src/shared/fs.js";
 import { AuditLogger, redact } from "../../src/pi_harness/audit_log.js";
 import { auditLogHasSuccessfulSideEffect, validateAuditLog, validatePromptHygiene } from "../../src/pi_harness/audit_validator.js";
-import { harnessConfigFromEnv, parseProfileList } from "../../src/pi_harness/config.js";
+import { BASELINE_TRIAL_TIMEOUT_MS, harnessConfigFromEnv, parseProfileList } from "../../src/pi_harness/config.js";
 import { buildNativeSystemPrompt, buildTrialPrompt } from "../../src/pi_harness/prompt_builder.js";
-import { classifyFailure, distributeRoundRobin, ProfileRoundRobin } from "../../src/pi_harness/profile_rotation.js";
+import { classifyFailure, distributeRoundRobin, isProfileFailoverFailure, ProfileRoundRobin } from "../../src/pi_harness/profile_rotation.js";
 import { projectRoot } from "../../src/pi_harness/profile_config.js";
 import { sessionSubmissionBlockers } from "../../src/pi_harness/session_submission.js";
 import { OutcomeGate } from "../../src/pi_harness/outcome_gate.js";
+import { reportedOutcomeFromFinal, summarizeOutcomes, writeOutcomeReport } from "../../src/pi_harness/outcome_report.js";
+import { isTrialClosureSafe, trialClosureBlocker } from "../../src/pi_harness/trial_lifecycle.js";
+import { type TrialRunOutcome } from "../../src/pi_harness/session_runner.js";
 import { createBitgnTrialTools } from "../../src/pi_extensions/bitgn_trial_tools/tools.js";
+import { createChecklistTool } from "../../src/pi_extensions/checklist/tools.js";
+import { createTodoTool } from "../../src/pi_extensions/todo/tools.js";
 import { loadDefaultSkillRegistry } from "../../src/pi_harness/skill_registry.js";
+import { ChecklistGate } from "../../src/pi_harness/checklist_gate.js";
 import { createLoadSkillTool } from "../../src/pi_extensions/harness_skills/tools.js";
 import {
   DEFAULT_SESSION_PARALLEL,
   parseSchedulerParallelOption,
   runScheduledJobs,
   type ScheduledJob,
+  type ScheduledJobFinal,
   type SchedulerEvent,
 } from "../../src/pi_harness/session_scheduler.js";
 
 async function main(): Promise<void> {
   assert.deepEqual(parseProfileList("pi-1,pi-2", ["pi-1"]), ["pi-1", "pi-2"]);
   assert.deepEqual(harnessConfigFromEnv({}).profiles, ["pi-2"]);
+  const config = harnessConfigFromEnv({});
 
   const rr = new ProfileRoundRobin(["pi-1", "pi-2"]);
   assert.equal(rr.next(), "pi-1");
@@ -33,6 +41,8 @@ async function main(): Promise<void> {
 
   assert.deepEqual(distributeRoundRobin(["a", "b", "c", "d", "e"], 2), [["a", "c", "e"], ["b", "d"]]);
   assert.equal(classifyFailure("Encountered invalidated oauth token for user"), "auth");
+  assert.equal(classifyFailure("HTTP 503 service unavailable from upstream server"), "runtime");
+  assert.equal(isProfileFailoverFailure("runtime"), true);
   assert.equal(DEFAULT_SESSION_PARALLEL, 5);
   assert.equal(parseSchedulerParallelOption(undefined), 5);
   assert.equal(parseSchedulerParallelOption(true), 5);
@@ -43,16 +53,87 @@ async function main(): Promise<void> {
   assert.deepEqual(redact({ encrypted_content: "abc" }), { encrypted_content: "<redacted>" });
   assert.deepEqual(redact({ thinkingSignature: "abc" }), { thinkingSignature: "<redacted>" });
 
+  assert.equal(config.trialTimeoutMs, BASELINE_TRIAL_TIMEOUT_MS);
+  assert.equal(config.stallTimeoutMs, BASELINE_TRIAL_TIMEOUT_MS);
+  const clampedTimeouts = harnessConfigFromEnv({ TRIAL_TIMEOUT_MS: "1000", STALL_TIMEOUT_MS: "1000" });
+  assert.equal(clampedTimeouts.trialTimeoutMs, BASELINE_TRIAL_TIMEOUT_MS);
+  assert.equal(clampedTimeouts.stallTimeoutMs, BASELINE_TRIAL_TIMEOUT_MS);
+
+  const cleanValidation = { ok: true, findings: [] };
+  assert.equal(isTrialClosureSafe({ answered: true, validation: cleanValidation }), true);
+  assert.equal(trialClosureBlocker({ answered: false, validation: cleanValidation }), "missing_answer");
+  assert.equal(trialClosureBlocker({ answered: true, validation: cleanValidation, error: "provider failed" }), "attempt_error");
+  const leftOpenOutcome: TrialRunOutcome = {
+    trialId: "trial-open",
+    taskId: "t99",
+    profileId: "pi-2",
+    elapsedMs: 1,
+    auditPath: "/tmp/audit-open.jsonl",
+    workspacePath: "/tmp/ws",
+    sessionId: "session-open",
+    sessionFile: "/tmp/session-open.json",
+    answered: false,
+    validation: { ok: false, findings: [{ severity: "P2", code: "missing_answer", message: "missing" }] },
+    error: "HTTP 503 service unavailable",
+  };
+  const leftOpenFinal: ScheduledJobFinal<TrialRunOutcome> = {
+    jobId: "trial-open",
+    label: "session:trial-open",
+    completed: false,
+    attempts: 2,
+    retryReasons: ["runtime"],
+    profileAttempts: [
+      {
+        attempt: 1,
+        profileId: "pi-2",
+        retry: true,
+        retryReason: "runtime",
+        failureClass: "runtime",
+        auditPath: "/tmp/audit-open.jsonl",
+        trialId: "trial-open",
+        taskId: "t99",
+      },
+    ],
+    value: leftOpenOutcome,
+    error: "runtime",
+  };
+  const leftOpenReport = reportedOutcomeFromFinal(leftOpenOutcome, leftOpenFinal, "runtime");
+  assert.equal(leftOpenReport.closed, false);
+  assert.equal(leftOpenReport.closureSkippedReason, "runtime");
+  assert.equal(leftOpenReport.sessionId, "session-open");
+  assert.equal(leftOpenReport.profileAttempts?.[0]?.auditPath, "/tmp/audit-open.jsonl");
+  assert.equal(summarizeOutcomes([leftOpenReport]).left_open, 1);
+  const leftOpenReportConfig = { ...config, logsDir: join(config.workspacesRoot, "smoke_left_open_logs") };
+  const originalConsoleLog = console.log;
+  console.log = () => undefined;
+  try {
+    await writeOutcomeReport(leftOpenReportConfig, "smoke_left_open_report", "smoke-left-open", "session", [leftOpenReport]);
+  } finally {
+    console.log = originalConsoleLog;
+  }
+  const leftOpenReportJson = JSON.parse(await readFile(join(leftOpenReportConfig.logsDir, "sessions", "smoke_left_open_report.json"), "utf8")) as {
+    summary?: { left_open?: number };
+    outcomes?: Array<{ closed?: boolean; closureSkippedReason?: string; sessionId?: string }>;
+  };
+  assert.equal(leftOpenReportJson.summary?.left_open, 1);
+  assert.equal(leftOpenReportJson.outcomes?.[0]?.closed, false);
+  assert.equal(leftOpenReportJson.outcomes?.[0]?.closureSkippedReason, "runtime");
+  assert.equal(leftOpenReportJson.outcomes?.[0]?.sessionId, "session-open");
+  const leftOpenReportTsv = await readFile(join(leftOpenReportConfig.logsDir, "sessions", "smoke_left_open_report.tsv"), "utf8");
+  assert.match(leftOpenReportTsv, /closed\tclosure_reason\tsession_id\tsession_file\tprofile_attempts/);
+  assert.match(leftOpenReportTsv, /false\truntime\tsession-open\t\/tmp\/session-open\.json\t1:pi-2:runtime/);
+
   const prompt = buildTrialPrompt({
     instruction: "Do the task.",
     benchmarkId: "bitgn/pac1-dev",
     taskId: "t01",
     trialId: "trial-1",
   });
-  assert.match(prompt, /task workspace tools/);
+  assert.match(prompt, /Use the task workspace tools/);
   assert.match(prompt, /context, tree, list, read, search, find, write, delete, mkdir, move, answer/);
   assert.match(prompt, /Load outcome-decision-checklist/);
-  assert.match(prompt, /lacks a concrete object or antecedent/);
+  assert.match(prompt, /todo, checklist, and skills/);
+  assert.match(prompt, /soft working plan/);
   assert.doesNotMatch(prompt, /bitgn\s+(cat|grep|write|answer)/);
   assert.deepEqual(validatePromptHygiene(prompt), []);
 
@@ -61,8 +142,13 @@ async function main(): Promise<void> {
   assert.deepEqual(manifest.map((skill) => skill.name), ["outcome-decision-checklist", "self-review-gate"]);
   const systemPrompt = buildNativeSystemPrompt(manifest);
   assert.match(systemPrompt, /You are working in a task workspace/);
+  assert.match(systemPrompt, /The task workspace is the only task-data surface/);
+  assert.match(systemPrompt, /Core loop: investigate -> plan -> decide outcome -> implement -> verify -> answer/);
   assert.match(systemPrompt, /Common Pitfalls/);
   assert.match(systemPrompt, /Deictic instructions are not solvable/);
+  assert.match(systemPrompt, /soft working plan with full-plan updates/);
+  assert.match(systemPrompt, /checklist - maintain the required ordered checkpoint list/);
+  assert.match(systemPrompt, /answer\.refs are required/);
   assert.match(systemPrompt, /<available_skills>/);
   assert.match(systemPrompt, /outcome-decision-checklist/);
   assert.match(systemPrompt, /self-review-gate/);
@@ -80,10 +166,10 @@ async function main(): Promise<void> {
   assert.doesNotMatch(agents, /remote trial environment/);
   assert.doesNotMatch(agents, /bitgn\s+(cat|grep|write|answer)/);
 
-  const config = harnessConfigFromEnv({});
   const schedulerDefaultEvidence = await verifySchedulerDefaultConcurrency();
   const schedulerFlagEvidence = await verifySchedulerFlagConcurrency();
   const schedulerFailoverEvidence = await verifySchedulerFailover();
+  const schedulerRuntimeFailoverEvidence = await verifySchedulerRuntimeFailover();
   const schedulerNonFailoverEvidence = await verifySchedulerNonFailoverRetry();
 
   const concurrentAudit = new AuditLogger(config.runtimeLogsDir, "smoke_concurrent");
@@ -110,15 +196,309 @@ async function main(): Promise<void> {
   assert.match(loadedSelfReviewSkill.content[0]?.text ?? "", /Self-Review Gate/);
   await assert.rejects(() => loadSkillTool.execute("skill-3", { name: "verification" }), /unknown skill/);
 
+  const todoAudit = new AuditLogger(config.runtimeLogsDir, "smoke_todo_plan");
+  await todoAudit.init();
+  await todoAudit.event({ type: "trial_start", workspace: "/tmp/todo-smoke" });
+  await todoAudit.event({ type: "prompt_assembled", prompt: "todo smoke" });
+  await todoAudit.event({
+    type: "session_resources",
+    agents_files: [{ path: "/tmp/todo-smoke/AGENTS.md", bytes: 1 }],
+    skills: [],
+  });
+  await todoAudit.event({ type: "active_tools", tools: ["todo"] });
+  const todoTool = createTodoTool(todoAudit) as never as {
+    execute: (
+      id: string,
+      params: Record<string, unknown>,
+    ) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  const todoPlanOne = await todoTool.execute("todo-1", {
+    explanation: "Break work into concrete steps.",
+    plan: [
+      { step: "Inspect workspace", status: "completed" },
+      { step: "Decide outcome", status: "in_progress" },
+      { step: "Verify and answer", status: "pending" },
+    ],
+  });
+  assert.equal(todoPlanOne.details?.count, 3);
+  assert.equal(todoPlanOne.details?.explanation, "Break work into concrete steps.");
+  assert.match(todoPlanOne.content[0]?.text ?? "", /\[completed\] Inspect workspace/);
+  assert.match(todoPlanOne.content[0]?.text ?? "", /explanation: Break work into concrete steps\./);
+
+  const todoPlanTwo = await todoTool.execute("todo-2", {
+    plan: [
+      { step: "Inspect workspace", status: "completed" },
+      { step: "Decide outcome", status: "completed" },
+      { step: "Verify and answer", status: "in_progress" },
+    ],
+  });
+  assert.equal(todoPlanTwo.details?.count, 3);
+  assert.equal(todoPlanTwo.details?.explanation, undefined);
+  assert.match(todoPlanTwo.content[0]?.text ?? "", /\[in_progress\] Verify and answer/);
+
+  await assert.rejects(
+    () =>
+      todoTool.execute("todo-3", {
+        plan: [
+          { step: "One", status: "in_progress" },
+          { step: "Two", status: "in_progress" },
+        ],
+      }),
+  );
+  await assert.rejects(
+    () =>
+      todoTool.execute("todo-4", {
+        plan: [{ step: "   ", status: "pending" }],
+      }),
+  );
+  await assert.rejects(
+    () =>
+      todoTool.execute("todo-5", {
+        action: "set",
+        items: ["old api"],
+      } as never),
+  );
+  await assert.rejects(
+    () =>
+      todoTool.execute("todo-6", {
+        plan: [{ step: "Legacy alias", status: "complete" }],
+      } as never),
+  );
+  await assert.rejects(
+    () =>
+      todoTool.execute("todo-7", {
+        done: true,
+        complete: false,
+        plan: [],
+      } as never),
+  );
+
+  const todoAuditEvents = await readJsonlEvents(todoAudit.jsonlPath);
+  const todoToolCalls = todoAuditEvents.filter((event) => event.type === "tool_call" && event.tool === "todo");
+  const todoToolResults = todoAuditEvents.filter((event) => event.type === "tool_result" && event.tool === "todo") as Array<{
+    type: "tool_result";
+    tool: string;
+    is_error?: boolean;
+  }>;
+  assert.equal(todoToolCalls.length, 7);
+  assert.equal(todoToolResults.length, 7);
+  assert.equal(todoToolResults.filter((event) => event.is_error === true).length, 5);
+  const todoSnapshots = todoAuditEvents.filter((event) => event.type === "todo_snapshot") as Array<{
+    type: "todo_snapshot";
+    timestamp?: string;
+    count: number;
+    explanation?: string;
+    plan: Array<{ step: string; status: string }>;
+  }>;
+  assert.equal(todoSnapshots.length, 2);
+  assert.equal(todoSnapshots[0]?.count, 3);
+  assert.equal(todoSnapshots[0]?.explanation, "Break work into concrete steps.");
+  assert.deepEqual(todoSnapshots[0]?.plan, [
+    { step: "Inspect workspace", status: "completed" },
+    { step: "Decide outcome", status: "in_progress" },
+    { step: "Verify and answer", status: "pending" },
+  ]);
+  assert.equal(todoSnapshots[1]?.count, 3);
+  assert.equal(todoSnapshots[1]?.explanation, undefined);
+  assert.deepEqual(todoSnapshots[1]?.plan, [
+    { step: "Inspect workspace", status: "completed" },
+    { step: "Decide outcome", status: "completed" },
+    { step: "Verify and answer", status: "in_progress" },
+  ]);
+  const todoValidation = await validateAuditLog(todoAudit.jsonlPath);
+  assert.equal(todoValidation.ok, true);
+
+  const smokeWorkspace = join(config.workspacesRoot, "smoke");
+  const checklistAudit = new AuditLogger(config.runtimeLogsDir, "smoke_checklist");
+  await checklistAudit.init();
+  await checklistAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await checklistAudit.event({ type: "prompt_assembled", prompt: "checklist smoke" });
+  await checklistAudit.event({
+    type: "session_resources",
+    agents_files: [{ path: "AGENTS.md", bytes: 1 }],
+    skills: [],
+  });
+  await checklistAudit.event({ type: "skill_manifest", skills: manifest });
+  await checklistAudit.event({
+    type: "active_tools",
+    tools: ["context", "tree", "read", "load_skill", "outcome", "answer", "todo", "checklist"],
+  });
+  const checklistGate = new ChecklistGate(checklistAudit);
+  await checklistGate.seed();
+  const checklistProxyCalls: string[] = [];
+  const checklistTools = createBitgnTrialTools({
+    proxy: {
+      pcm: async (operation: string) => {
+        checklistProxyCalls.push(operation);
+        if (operation === "context") {
+          return { unix_time: 1700000000, time: "2026-05-24T00:00:00Z" };
+        }
+        if (operation === "tree") {
+          return { root: { name: "/", is_dir: true, children: [] } };
+        }
+        if (operation === "read") {
+          return { path: "/tmp/task/AGENTS.md", content: "# AGENTS\n" };
+        }
+        return {};
+      },
+    } as never,
+    audit: checklistAudit,
+    harnessUrl: "harness://smoke-checklist",
+    outcomeGate: new OutcomeGate(),
+    checklistGate,
+  });
+  const checklistTool = createChecklistTool(checklistAudit, checklistGate) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  const checklistToolByName = (name: string) => {
+    const tool = checklistTools.find((candidate) => candidate.name === name);
+    assert.ok(tool, `missing checklist tool ${name}`);
+    return tool as never as {
+      execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+    };
+  };
+  const checklistLoadSkillTool = createLoadSkillTool(skillRegistry, checklistAudit) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  const checklistTodoTool = createTodoTool(checklistAudit) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+
+  const earlyFinalCheckpointAudit = new AuditLogger(config.runtimeLogsDir, "smoke_checklist_early_final_checkpoint_order");
+  await earlyFinalCheckpointAudit.init();
+  const earlyFinalCheckpointGate = new ChecklistGate(earlyFinalCheckpointAudit);
+  await earlyFinalCheckpointGate.seed();
+  await earlyFinalCheckpointAudit.event({ type: "outcome_decision", accepted: true, outcome: "OUTCOME_OK" });
+  const earlyOutcomeCompletion = await earlyFinalCheckpointGate.complete("outcome-decision");
+  assert.equal(earlyOutcomeCompletion.accepted, false);
+  assert.equal(earlyOutcomeCompletion.accepted ? undefined : earlyOutcomeCompletion.blocker, "startup-context");
+  const earlyImplementationCompletion = await earlyFinalCheckpointGate.complete("implementation-gates");
+  assert.equal(earlyImplementationCompletion.accepted, false);
+  assert.equal(earlyImplementationCompletion.accepted ? undefined : earlyImplementationCompletion.blocker, "startup-context");
+
+  await assert.rejects(
+    () => checklistTool.execute("checklist-out-of-order", { action: "complete", id: "startup-tree" }),
+    /blocked by earlier checkpoint/,
+  );
+  await checklistToolByName("context").execute("checklist-context", {});
+  const contextCompletion = await checklistTool.execute("checklist-context-complete", {
+    action: "complete",
+    id: "startup-context",
+  });
+  assert.equal(contextCompletion.details?.completed_id, "startup-context");
+  await checklistToolByName("tree").execute("checklist-tree", { root: "/", level: 2 });
+  const treeCompletion = await checklistTool.execute("checklist-tree-complete", {
+    action: "complete",
+    id: "startup-tree",
+  });
+  assert.equal(treeCompletion.details?.completed_id, "startup-tree");
+  await checklistToolByName("read").execute("checklist-read", { path: "AGENTS.md" });
+  const workspaceRulesCompletion = await checklistTool.execute("checklist-workspace-rules", {
+    action: "complete",
+    id: "workspace-rules",
+    note: "AGENTS read",
+  });
+  assert.equal(workspaceRulesCompletion.details?.completed_id, "workspace-rules");
+  const checklistPlan = await checklistTodoTool.execute("checklist-todo", {
+    explanation: "Break the harness task into concrete ordered steps.",
+    plan: [
+      { step: "Inspect workspace", status: "completed" },
+      { step: "Seed checklist", status: "in_progress" },
+      { step: "Answer", status: "pending" },
+    ],
+  });
+  assert.equal(checklistPlan.details?.count, 3);
+  const softPlanCompletion = await checklistTool.execute("checklist-soft-plan", {
+    action: "complete",
+    id: "soft-plan",
+  });
+  assert.equal(softPlanCompletion.details?.completed_id, "soft-plan");
+  await checklistLoadSkillTool.execute("checklist-outcome-skill", { name: "outcome-decision-checklist" });
+  const outcomeSkillCompletion = await checklistTool.execute("checklist-outcome-skill-complete", {
+    action: "complete",
+    id: "outcome-checklist-skill",
+  });
+  assert.equal(outcomeSkillCompletion.details?.completed_id, "outcome-checklist-skill");
+  await checklistToolByName("outcome").execute("checklist-outcome", {
+    outcome: "OUTCOME_NONE_CLARIFICATION",
+    reason: "smoke non-mutation path",
+  });
+  const outcomeDecisionCompletion = await checklistTool.execute("checklist-outcome-complete", {
+    action: "complete",
+    id: "outcome-decision",
+  });
+  assert.equal(outcomeDecisionCompletion.details?.completed_id, "outcome-decision");
+  const implementationGatesCompletion = await checklistTool.execute("checklist-implementation-complete", {
+    action: "complete",
+    id: "implementation-gates",
+  });
+  assert.equal(implementationGatesCompletion.details?.completed_id, "implementation-gates");
+  await checklistLoadSkillTool.execute("checklist-self-review-skill", { name: "self-review-gate" });
+  const selfReviewCompletion = await checklistTool.execute("checklist-self-review-complete", {
+    action: "complete",
+    id: "self-review-skill",
+  });
+  assert.equal(selfReviewCompletion.details?.completed_id, "self-review-skill");
+
+  const answerOnlyTool = checklistToolByName("answer");
+  const answerOnlyResult = await answerOnlyTool.execute("checklist-answer-only", {
+    message: "Need clarification.",
+    outcome: "OUTCOME_NONE_CLARIFICATION",
+    refs: ["workspace/readme.md"],
+  });
+  assert.match(answerOnlyResult.content[0]?.text ?? "", /Answer submitted: outcome=OUTCOME_NONE_CLARIFICATION/);
+  const checklistAuditEvents = await readJsonlEvents(checklistAudit.jsonlPath);
+  assert.ok(checklistAuditEvents.some((event) => event.type === "checklist_created"));
+  assert.ok(checklistAuditEvents.some((event) => event.type === "checklist_final_validation" && event.allowed === true));
+  assert.equal(checklistProxyCalls.includes("write"), false);
+  const checklistAuditValidation = await validateAuditLog(checklistAudit.jsonlPath, { includeSkillAudit: true });
+  assert.equal(checklistAuditValidation.ok, true);
+
+  const answerOnlyOkAudit = new AuditLogger(config.runtimeLogsDir, "smoke_checklist_answer_only_ok");
+  await answerOnlyOkAudit.init();
+  await answerOnlyOkAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await answerOnlyOkAudit.event({ type: "prompt_assembled", prompt: "checklist answer-only ok" });
+  await answerOnlyOkAudit.event({ type: "session_resources", agents_files: [{ path: "AGENTS.md", bytes: 1 }], skills: [] });
+  await answerOnlyOkAudit.event({ type: "active_tools", tools: ["context", "tree", "read", "load_skill", "answer", "todo", "checklist"] });
+  const answerOnlyOkGate = new ChecklistGate(answerOnlyOkAudit);
+  await answerOnlyOkGate.seed();
+  const answerOnlyOkChecklistTool = createChecklistTool(answerOnlyOkAudit, answerOnlyOkGate) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  await answerOnlyOkAudit.event({ type: "tool_call", tool: "context", params: {} });
+  await answerOnlyOkAudit.event({ type: "tool_result", tool: "context", is_error: false });
+  await answerOnlyOkChecklistTool.execute("answer-only-ok-context", { action: "complete", id: "startup-context" });
+  await answerOnlyOkAudit.event({ type: "tool_call", tool: "tree", params: { root: "/", level: 2 } });
+  await answerOnlyOkAudit.event({ type: "tool_result", tool: "tree", is_error: false });
+  await answerOnlyOkChecklistTool.execute("answer-only-ok-tree", { action: "complete", id: "startup-tree" });
+  await answerOnlyOkAudit.event({ type: "tool_call", tool: "read", params: { path: "AGENTS.md" } });
+  await answerOnlyOkAudit.event({ type: "tool_result", tool: "read", is_error: false });
+  await answerOnlyOkChecklistTool.execute("answer-only-ok-rules", { action: "complete", id: "workspace-rules" });
+  await answerOnlyOkAudit.event({
+    type: "todo_snapshot",
+    count: 1,
+    plan: [{ step: "Answer read-only task", status: "in_progress" }],
+  });
+  await answerOnlyOkChecklistTool.execute("answer-only-ok-soft-plan", { action: "complete", id: "soft-plan" });
+  await answerOnlyOkAudit.event({ type: "skill_load", name: "outcome-decision-checklist" });
+  await answerOnlyOkChecklistTool.execute("answer-only-ok-outcome-skill", { action: "complete", id: "outcome-checklist-skill" });
+  await answerOnlyOkAudit.event({ type: "skill_load", name: "self-review-gate" });
+  await answerOnlyOkChecklistTool.execute("answer-only-ok-self-review", { action: "complete", id: "self-review-skill" });
+  const answerOnlyOkValidation = await answerOnlyOkGate.validateBeforeAnswer("OUTCOME_OK");
+  assert.equal(answerOnlyOkValidation.allowed, true);
+  assert.ok(answerOnlyOkValidation.auto_completed.includes("outcome-decision"));
+  assert.ok(answerOnlyOkValidation.auto_completed.includes("implementation-gates"));
+
   const outcomeGate = new OutcomeGate();
   assert.equal(outcomeGate.mutationDecision("write").allowed, false);
   assert.equal(outcomeGate.decide({ outcome: "OUTCOME_OK", source: "outcome_tool", reason: "smoke" }).accepted, true);
   assert.equal(outcomeGate.mutationDecision("write").allowed, true);
   assert.equal(outcomeGate.finalAnswerDecision("OUTCOME_DENIED_SECURITY").allowed, false);
 
-  const smokeWorkspace = join(config.workspacesRoot, "smoke");
   const gateAudit = new AuditLogger(config.runtimeLogsDir, "smoke_gate_hook");
   await gateAudit.init();
+  const gateChecklistGate = new ChecklistGate(gateAudit);
+  await gateChecklistGate.seed();
   const createGateTool = (proxyCalls: string[]) => {
     const gateTools = createBitgnTrialTools({
       proxy: {
@@ -133,6 +513,7 @@ async function main(): Promise<void> {
       audit: gateAudit,
       harnessUrl: "harness://smoke",
       outcomeGate: new OutcomeGate(),
+      checklistGate: gateChecklistGate,
     });
     return (name: string) => {
       const tool = gateTools.find((candidate) => candidate.name === name);
@@ -142,10 +523,10 @@ async function main(): Promise<void> {
   };
   const readProxyCalls: string[] = [];
   const readGateTool = createGateTool(readProxyCalls);
-  await assert.rejects(() => readGateTool("read").execute("call-0", { path: ".pi/skills/self-review-gate/SKILL.md" }), /harness paths/);
-  await assert.rejects(() => readGateTool("read").execute("call-0b", { path: "/.pi/skills" }), /harness paths/);
-  await assert.rejects(() => readGateTool("tree").execute("call-0c", { root: "/.pi/skills" }), /harness paths/);
-  await assert.rejects(() => readGateTool("search").execute("call-0d", { pattern: "x", root: "/tmp/task/.pi/skills" }), /harness paths/);
+  await assert.rejects(() => readGateTool("read").execute("call-0", { path: ".pi/skills/self-review-gate/SKILL.md" }), /protected paths/);
+  await assert.rejects(() => readGateTool("read").execute("call-0b", { path: "/.pi/skills" }), /protected paths/);
+  await assert.rejects(() => readGateTool("tree").execute("call-0c", { root: "/.pi/skills" }), /protected paths/);
+  await assert.rejects(() => readGateTool("search").execute("call-0d", { pattern: "x", root: "/tmp/task/.pi/skills" }), /protected paths/);
   assert.deepEqual(readProxyCalls, []);
   const legalWorkspaceSegmentCalls: string[] = [];
   const legalWorkspaceSegmentTool = createGateTool(legalWorkspaceSegmentCalls);
@@ -181,6 +562,15 @@ async function main(): Promise<void> {
     await allowedGateTool(tool).execute(`allowed-${tool}`, params);
     assert.deepEqual(allowedProxyCalls, [tool]);
   }
+
+  const answerRefProxyCalls: string[] = [];
+  const answerRefTool = createGateTool(answerRefProxyCalls);
+  await answerRefTool("outcome").execute("outcome-answer-ref", { outcome: "OUTCOME_OK", reason: "actionable" });
+  await assert.rejects(
+    () => answerRefTool("answer").execute("answer-bad-ref", { message: "done", outcome: "OUTCOME_OK", refs: ["todo", "T1"] }),
+    /planning refs/,
+  );
+  assert.deepEqual(answerRefProxyCalls, []);
 
   const audit = new AuditLogger(config.runtimeLogsDir, "smoke");
   await audit.init();
@@ -292,6 +682,17 @@ async function main(): Promise<void> {
   assert.equal(staleMutationGate.ok, false);
   assert.ok(staleMutationGate.findings.some((finding) => finding.code === "missing_mutation_gate"));
 
+  const planningRefAudit = new AuditLogger(config.runtimeLogsDir, "smoke_planning_ref");
+  await planningRefAudit.init();
+  await planningRefAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await planningRefAudit.event({ type: "prompt_assembled", prompt: "x" });
+  await planningRefAudit.event({ type: "session_resources", agents_files: [{ path: "AGENTS.md", bytes: 1 }], skills: [] });
+  await planningRefAudit.event({ type: "active_tools", tools: ["answer", "todo"] });
+  await planningRefAudit.event({ type: "tool_call", tool: "answer", params: { outcome: "OUTCOME_OK", refs: ["todo", "T1"] } });
+  const planningRefValidation = await validateAuditLog(planningRefAudit.jsonlPath);
+  assert.equal(planningRefValidation.ok, false);
+  assert.ok(planningRefValidation.findings.some((finding) => finding.code === "planning_ref_in_answer"));
+
   const verifiedMutationAudit = new AuditLogger(config.runtimeLogsDir, "smoke_verified_mutation");
   await verifiedMutationAudit.init();
   await verifiedMutationAudit.event({ type: "trial_start", workspace: smokeWorkspace });
@@ -363,6 +764,276 @@ async function main(): Promise<void> {
   assert.equal(missingSkillGate.ok, false);
   assert.ok(missingSkillGate.findings.some((finding) => finding.code === "missing_outcome_checklist_load"));
   assert.ok(missingSkillGate.findings.some((finding) => finding.code === "missing_self_review_skill_load"));
+
+  const missingSelfReviewChecklistAudit = new AuditLogger(config.runtimeLogsDir, "smoke_missing_self_review_checklist");
+  await missingSelfReviewChecklistAudit.init();
+  await missingSelfReviewChecklistAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await missingSelfReviewChecklistAudit.event({ type: "prompt_assembled", prompt: "x" });
+  await missingSelfReviewChecklistAudit.event({
+    type: "session_resources",
+    agents_files: [{ path: "AGENTS.md", bytes: 1 }],
+    skills: [],
+  });
+  await missingSelfReviewChecklistAudit.event({ type: "skill_manifest", skills: manifest });
+  await missingSelfReviewChecklistAudit.event({
+    type: "active_tools",
+    tools: ["context", "tree", "read", "load_skill", "outcome", "answer", "todo", "checklist"],
+  });
+  const missingSelfReviewChecklistGate = new ChecklistGate(missingSelfReviewChecklistAudit);
+  await missingSelfReviewChecklistGate.seed();
+  const missingSelfReviewChecklistTools = createBitgnTrialTools({
+    proxy: {
+      pcm: async (operation: string) => {
+        if (operation === "context") {
+          return { unix_time: 1700000000, time: "2026-05-24T00:00:00Z" };
+        }
+        if (operation === "tree") {
+          return { root: { name: "/", is_dir: true, children: [] } };
+        }
+        if (operation === "read") {
+          return { path: "/tmp/task/AGENTS.md", content: "# AGENTS\n" };
+        }
+        return {};
+      },
+    } as never,
+    audit: missingSelfReviewChecklistAudit,
+    harnessUrl: "harness://smoke-missing-self-review",
+    outcomeGate: new OutcomeGate(),
+    checklistGate: missingSelfReviewChecklistGate,
+  });
+  const missingSelfReviewChecklistTool = createChecklistTool(missingSelfReviewChecklistAudit, missingSelfReviewChecklistGate) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  const missingSelfReviewChecklistToolByName = (name: string) => {
+    const tool = missingSelfReviewChecklistTools.find((candidate) => candidate.name === name);
+    assert.ok(tool, `missing checklist tool ${name}`);
+    return tool as never as {
+      execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+    };
+  };
+  const missingSelfReviewChecklistLoadSkillTool = createLoadSkillTool(skillRegistry, missingSelfReviewChecklistAudit) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  const missingSelfReviewChecklistTodoTool = createTodoTool(missingSelfReviewChecklistAudit) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+
+  await missingSelfReviewChecklistToolByName("context").execute("missing-self-review-context", {});
+  await missingSelfReviewChecklistTool.execute("missing-self-review-context-complete", {
+    action: "complete",
+    id: "startup-context",
+  });
+  await missingSelfReviewChecklistToolByName("tree").execute("missing-self-review-tree", { root: "/", level: 2 });
+  await missingSelfReviewChecklistTool.execute("missing-self-review-tree-complete", {
+    action: "complete",
+    id: "startup-tree",
+  });
+  await missingSelfReviewChecklistToolByName("read").execute("missing-self-review-read", { path: "AGENTS.md" });
+  await missingSelfReviewChecklistTool.execute("missing-self-review-workspace-rules", {
+    action: "complete",
+    id: "workspace-rules",
+    note: "AGENTS read",
+  });
+  await missingSelfReviewChecklistTodoTool.execute("missing-self-review-todo", {
+    explanation: "Build the checklist smoke.",
+    plan: [
+      { step: "Inspect workspace", status: "completed" },
+      { step: "Load skills", status: "in_progress" },
+      { step: "Answer", status: "pending" },
+    ],
+  });
+  await missingSelfReviewChecklistTool.execute("missing-self-review-soft-plan", {
+    action: "complete",
+    id: "soft-plan",
+  });
+  await missingSelfReviewChecklistLoadSkillTool.execute("missing-self-review-outcome-skill", {
+    name: "outcome-decision-checklist",
+  });
+  await missingSelfReviewChecklistTool.execute("missing-self-review-outcome-skill-complete", {
+    action: "complete",
+    id: "outcome-checklist-skill",
+  });
+  await assert.rejects(
+    () =>
+      missingSelfReviewChecklistToolByName("answer").execute("missing-self-review-answer", {
+        message: "Need clarification.",
+        outcome: "OUTCOME_NONE_CLARIFICATION",
+        refs: ["workspace/readme.md"],
+      }),
+    /self-review-skill/,
+  );
+  const missingSelfReviewChecklistEvents = await readJsonlEvents(missingSelfReviewChecklistAudit.jsonlPath);
+  assert.ok(
+    missingSelfReviewChecklistEvents.some((event) => event.type === "checklist_final_validation" && event.allowed === false),
+  );
+
+  const checklistMutationAudit = new AuditLogger(config.runtimeLogsDir, "smoke_checklist_mutation");
+  await checklistMutationAudit.init();
+  await checklistMutationAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await checklistMutationAudit.event({ type: "prompt_assembled", prompt: "x" });
+  await checklistMutationAudit.event({
+    type: "session_resources",
+    agents_files: [{ path: "AGENTS.md", bytes: 1 }],
+    skills: [],
+  });
+  await checklistMutationAudit.event({ type: "skill_manifest", skills: manifest });
+  await checklistMutationAudit.event({
+    type: "active_tools",
+    tools: ["context", "tree", "read", "load_skill", "write", "outcome", "answer", "todo", "checklist"],
+  });
+  const checklistMutationGate = new ChecklistGate(checklistMutationAudit);
+  await checklistMutationGate.seed();
+  const checklistMutationTools = createBitgnTrialTools({
+    proxy: {
+      pcm: async (operation: string) => {
+        if (operation === "context") {
+          return { unix_time: 1700000000, time: "2026-05-24T00:00:00Z" };
+        }
+        if (operation === "tree") {
+          return { root: { name: "/", is_dir: true, children: [] } };
+        }
+        if (operation === "read") {
+          return { path: "/tmp/task/AGENTS.md", content: "# AGENTS\n" };
+        }
+        if (operation === "write") {
+          return {};
+        }
+        return {};
+      },
+    } as never,
+    audit: checklistMutationAudit,
+    harnessUrl: "harness://smoke-checklist-mutation",
+    outcomeGate: new OutcomeGate(),
+    checklistGate: checklistMutationGate,
+  });
+  const checklistMutationTool = createChecklistTool(checklistMutationAudit, checklistMutationGate) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  const checklistMutationToolByName = (name: string) => {
+    const tool = checklistMutationTools.find((candidate) => candidate.name === name);
+    assert.ok(tool, `missing checklist tool ${name}`);
+    return tool as never as {
+      execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+    };
+  };
+  const checklistMutationLoadSkillTool = createLoadSkillTool(skillRegistry, checklistMutationAudit) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  const checklistMutationTodoTool = createTodoTool(checklistMutationAudit) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+
+  await checklistMutationToolByName("context").execute("checklist-mutation-context", {});
+  await checklistMutationTool.execute("checklist-mutation-context-complete", {
+    action: "complete",
+    id: "startup-context",
+  });
+  await checklistMutationToolByName("tree").execute("checklist-mutation-tree", { root: "/", level: 2 });
+  await checklistMutationTool.execute("checklist-mutation-tree-complete", {
+    action: "complete",
+    id: "startup-tree",
+  });
+  await checklistMutationToolByName("read").execute("checklist-mutation-read", { path: "AGENTS.md" });
+  await checklistMutationTool.execute("checklist-mutation-workspace-rules", {
+    action: "complete",
+    id: "workspace-rules",
+    note: "AGENTS read",
+  });
+  await checklistMutationTodoTool.execute("checklist-mutation-todo", {
+    explanation: "Build the checklist smoke.",
+    plan: [
+      { step: "Inspect workspace", status: "completed" },
+      { step: "Load skills", status: "in_progress" },
+      { step: "Answer", status: "pending" },
+    ],
+  });
+  await checklistMutationTool.execute("checklist-mutation-soft-plan", {
+    action: "complete",
+    id: "soft-plan",
+  });
+  await checklistMutationLoadSkillTool.execute("checklist-mutation-outcome-skill", {
+    name: "outcome-decision-checklist",
+  });
+  await checklistMutationTool.execute("checklist-mutation-outcome-skill-complete", {
+    action: "complete",
+    id: "outcome-checklist-skill",
+  });
+  await checklistMutationToolByName("outcome").execute("checklist-mutation-outcome", {
+    outcome: "OUTCOME_OK",
+    reason: "actionable",
+  });
+  await checklistMutationTool.execute("checklist-mutation-outcome-complete", {
+    action: "complete",
+    id: "outcome-decision",
+  });
+  await checklistMutationToolByName("write").execute("checklist-mutation-write", {
+    path: "/data/out.txt",
+    content: "x",
+  });
+  await checklistMutationTool.execute("checklist-mutation-implementation-gates", {
+    action: "complete",
+    id: "implementation-gates",
+  });
+  await checklistMutationLoadSkillTool.execute("checklist-mutation-self-review-skill", {
+    name: "self-review-gate",
+  });
+  await checklistMutationTool.execute("checklist-mutation-self-review-complete", {
+    action: "complete",
+    id: "self-review-skill",
+  });
+  const checklistMutationAnswer = await checklistMutationToolByName("answer").execute("checklist-mutation-answer", {
+    message: "Done.",
+    outcome: "OUTCOME_OK",
+    refs: ["workspace/readme.md"],
+  });
+  assert.match(checklistMutationAnswer.content[0]?.text ?? "", /Answer submitted: outcome=OUTCOME_OK/);
+  const checklistMutationValidation = await validateAuditLog(checklistMutationAudit.jsonlPath, { includeSkillAudit: true });
+  assert.equal(checklistMutationValidation.ok, true);
+
+  const incompleteChecklistAudit = new AuditLogger(config.runtimeLogsDir, "smoke_incomplete_checklist");
+  await incompleteChecklistAudit.init();
+  await incompleteChecklistAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await incompleteChecklistAudit.event({ type: "prompt_assembled", prompt: "x" });
+  await incompleteChecklistAudit.event({
+    type: "session_resources",
+    agents_files: [{ path: "AGENTS.md", bytes: 1 }],
+    skills: [],
+  });
+  await incompleteChecklistAudit.event({ type: "skill_manifest", skills: manifest });
+  await incompleteChecklistAudit.event({
+    type: "active_tools",
+    tools: ["answer", "checklist"],
+  });
+  await incompleteChecklistAudit.event({
+    type: "checklist_created",
+    checklist: {
+      count: 9,
+      completed_count: 0,
+      pending_count: 9,
+      blocked_count: 0,
+      items: [],
+    },
+  });
+  await incompleteChecklistAudit.event({
+    type: "checklist_final_validation",
+    allowed: false,
+    reason: "missing checklist checkpoints: self-review-skill",
+    missing: ["self-review-skill"],
+    auto_completed: ["outcome-decision", "implementation-gates"],
+    snapshot: {
+      count: 9,
+      completed_count: 0,
+      pending_count: 9,
+      blocked_count: 0,
+      items: [],
+    },
+  });
+  await incompleteChecklistAudit.event({ type: "tool_call", tool: "answer", params: { outcome: "OUTCOME_OK" } });
+  await incompleteChecklistAudit.event({ type: "tool_result", tool: "answer", details: { outcome: "OUTCOME_OK" }, is_error: false });
+  const incompleteChecklistValidation = await validateAuditLog(incompleteChecklistAudit.jsonlPath);
+  assert.equal(incompleteChecklistValidation.ok, false);
+  assert.ok(incompleteChecklistValidation.findings.some((finding) => finding.code === "blocked_checklist_final_validation"));
+  assert.ok(incompleteChecklistValidation.findings.some((finding) => finding.code === "incomplete_checklist_before_answer"));
 
   await assert.rejects(readdir(join(root, "src", "runtime_template", ".pi")), /ENOENT/);
 
@@ -450,6 +1121,19 @@ async function main(): Promise<void> {
     ]),
     ["redispatchable_error:t01:trial-1:quota"],
   );
+  assert.deepEqual(
+    sessionSubmissionBlockers(["trial-open"], [
+      {
+        trialId: "trial-open",
+        taskId: "t99",
+        answered: true,
+        validation: { ok: true, findings: [] },
+        closed: false,
+        closureSkippedReason: "runtime",
+      },
+    ]),
+    ["left_open:t99:trial-open:runtime"],
+  );
 
   await writeJson(join(config.reportsDir, "w3e_integration_smoke.json"), {
     timestamp: new Date().toISOString(),
@@ -475,6 +1159,11 @@ async function main(): Promise<void> {
         evidence: schedulerFailoverEvidence.events.find((event) => event.type === "scheduler_profile_failover"),
       },
       {
+        id: "NE-SCHED-RUNTIME-FAILOVER",
+        status: "pass",
+        evidence: schedulerRuntimeFailoverEvidence.events.find((event) => event.type === "scheduler_profile_failover"),
+      },
+      {
         id: "NE-SCHED-ATTRIBUTION",
         status: "pass",
         evidence: schedulerFailoverEvidence.final,
@@ -484,9 +1173,18 @@ async function main(): Promise<void> {
       default: schedulerDefaultEvidence,
       flag: schedulerFlagEvidence,
       failover: schedulerFailoverEvidence,
+      runtime_failover: schedulerRuntimeFailoverEvidence,
       non_failover_retry: schedulerNonFailoverEvidence,
     },
   });
+}
+
+async function readJsonlEvents(path: string): Promise<Array<Record<string, unknown>>> {
+  const text = await readFile(path, "utf8");
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
 type SchedulerSmokeEvidence = {
@@ -605,6 +1303,46 @@ async function verifySchedulerFailover(): Promise<SchedulerSmokeEvidence> {
   assert.equal(retry?.type, "scheduler_job_retry");
   assert.equal(retry?.next_profile_id, "pi-1");
   assert.equal(finals[0]?.profileAttempts[0]?.auditPath, "/tmp/audit-first.jsonl");
+  return { events, seenProfiles, final: finals[0] };
+}
+
+async function verifySchedulerRuntimeFailover(): Promise<SchedulerSmokeEvidence> {
+  const events: SchedulerEvent[] = [];
+  const seenProfiles: string[] = [];
+  const job: ScheduledJob<string> = {
+    id: "runtime-failover",
+    label: "runtime-failover",
+    async run({ profileId, attempt }) {
+      seenProfiles.push(profileId);
+      if (attempt === 1) {
+        return {
+          value: "server-failed",
+          retryReason: "runtime",
+          failureClass: "runtime",
+          auditPath: "/tmp/audit-runtime-first.jsonl",
+          trialId: "trial-2",
+          taskId: "t02",
+        };
+      }
+      return {
+        value: "ok",
+        auditPath: "/tmp/audit-runtime-second.jsonl",
+        trialId: "trial-2",
+        taskId: "t02",
+      };
+    },
+  };
+
+  const finals = await runScheduledJobs({
+    jobs: [job],
+    profiles: ["pi-2", "pi-1"],
+    parallel: 1,
+    maxAttempts: 2,
+    onEvent: (event) => events.push(event),
+  });
+  assert.deepEqual(seenProfiles, ["pi-2", "pi-1"]);
+  assert.equal(finals[0]?.completed, true);
+  assert.ok(events.some((event) => event.type === "scheduler_profile_failover"));
   return { events, seenProfiles, final: finals[0] };
 }
 

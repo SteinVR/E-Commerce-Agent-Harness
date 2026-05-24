@@ -28,6 +28,7 @@ const ALLOWED_TOOLS = new Set([
   "delete",
   "mkdir",
   "move",
+  "checklist",
   "outcome",
   "answer",
   "todo",
@@ -35,6 +36,7 @@ const ALLOWED_TOOLS = new Set([
 
 const FORBIDDEN_TOOLS = new Set(["bash", "edit", "grep", "ls"]);
 const SIDE_EFFECT_TOOLS = new Set(["write", "delete", "mkdir", "move"]);
+const TODO_STATUSES = new Set(["pending", "in_progress", "completed"]);
 const ANSWER_OUTCOMES = new Set([
   "OUTCOME_OK",
   "OUTCOME_DENIED_SECURITY",
@@ -72,6 +74,7 @@ export async function validateAuditLog(path: string, options: AuditValidationOpt
   validatePromptEvents(events, findings);
 
   validateLoadedContext(events, findings);
+  validateTodoSnapshots(events, findings);
 
   const activeToolEvents = events.filter((event) => event.type === "active_tools");
   if (activeToolEvents.length === 0) {
@@ -105,11 +108,14 @@ export async function validateAuditLog(path: string, options: AuditValidationOpt
         findings.push({ severity: "P2", code: "local_path_as_remote", message: `local workspace path passed to native ${tool}.${key}` });
       }
     }
+    if (tool === "answer") {
+      validateAnswerRefs(params.refs, findings);
+    }
   }
 
   validateOutcomeGates(events, findings);
-
   const answerSucceeded = auditEventsHaveSuccessfulAnswer(events);
+  validateChecklistEvents(events, answerSucceeded, findings);
   if (options.includeSkillAudit) {
     validateRequiredSkillLoads(events, answerSucceeded, findings);
   }
@@ -233,6 +239,173 @@ function validateRequiredSkillLoads(events: Array<Record<string, unknown>>, answ
   if (answerSucceeded) {
     validateSelfReviewLoadBeforeAnswer(events, findings);
   }
+}
+
+function validateTodoSnapshots(events: Array<Record<string, unknown>>, findings: AuditFinding[]): void {
+  for (const event of events.filter((candidate) => candidate.type === "todo_snapshot")) {
+    const count = event.count;
+    const explanation = event.explanation;
+    const plan = event.plan;
+
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
+      findings.push({
+        severity: "P2",
+        code: "invalid_todo_snapshot",
+        message: "todo snapshot count must be a non-negative integer",
+      });
+      continue;
+    }
+    if (explanation !== undefined && typeof explanation !== "string") {
+      findings.push({
+        severity: "P2",
+        code: "invalid_todo_snapshot",
+        message: "todo snapshot explanation must be a string when present",
+      });
+      continue;
+    }
+    if (!Array.isArray(plan)) {
+      findings.push({
+        severity: "P2",
+        code: "invalid_todo_snapshot",
+        message: "todo snapshot plan must be an array",
+      });
+      continue;
+    }
+
+    if (plan.length !== count) {
+      findings.push({
+        severity: "P2",
+        code: "invalid_todo_snapshot",
+        message: "todo snapshot count does not match plan length",
+      });
+    }
+
+    let inProgressCount = 0;
+    for (const [index, item] of plan.entries()) {
+      if (!item || typeof item !== "object") {
+        findings.push({
+          severity: "P2",
+          code: "invalid_todo_snapshot",
+          message: `todo snapshot plan item ${index + 1} must be an object`,
+        });
+        break;
+      }
+      const planItem = item as Record<string, unknown>;
+      const step = typeof planItem.step === "string" ? planItem.step : "";
+      const status = planItem.status;
+      if (step.trim().length === 0) {
+        findings.push({
+          severity: "P2",
+          code: "invalid_todo_snapshot",
+          message: `todo snapshot plan item ${index + 1} has an empty step`,
+        });
+      }
+      if (typeof status !== "string" || !TODO_STATUSES.has(status)) {
+        findings.push({
+          severity: "P2",
+          code: "invalid_todo_snapshot",
+          message: `todo snapshot plan item ${index + 1} has an invalid status`,
+        });
+      }
+      if (status === "in_progress") {
+        inProgressCount += 1;
+      }
+    }
+
+    if (inProgressCount > 1) {
+      findings.push({
+        severity: "P2",
+        code: "invalid_todo_snapshot",
+        message: "todo snapshot plan contains multiple in_progress items",
+      });
+    }
+  }
+}
+
+function validateAnswerRefs(refs: unknown, findings: AuditFinding[]): void {
+  if (!Array.isArray(refs)) {
+    return;
+  }
+  const invalid = refs.filter((ref): ref is string => typeof ref === "string" && isPlanningRef(ref));
+  if (invalid.length > 0) {
+    findings.push({
+      severity: "P2",
+      code: "planning_ref_in_answer",
+      message: `answer refs include harness planning refs: ${invalid.join(", ")}`,
+    });
+  }
+}
+
+function isPlanningRef(ref: string): boolean {
+  const normalized = ref.trim().toLowerCase();
+  return (
+    normalized === "todo" ||
+    normalized === "todo_snapshot" ||
+    normalized === "checklist" ||
+    normalized === "checklist_snapshot" ||
+    normalized === "checklist_final_validation" ||
+    normalized.startsWith("todo:") ||
+    normalized.startsWith("checklist:") ||
+    /^t\d+$/.test(normalized)
+  );
+}
+
+function validateChecklistEvents(events: Array<Record<string, unknown>>, answerSucceeded: boolean, findings: AuditFinding[]): void {
+  const checklistContextPresent = activeToolsIncludeChecklist(events) || events.some((event) => String(event.type).startsWith("checklist_"));
+  if (!checklistContextPresent) {
+    return;
+  }
+
+  const createdEvent = events.find((event) => event.type === "checklist_created");
+  if (!createdEvent) {
+    findings.push({ severity: "P2", code: "missing_checklist_created", message: "checklist creation event is absent" });
+  }
+
+  if (!answerSucceeded) {
+    return;
+  }
+
+  const answerIndex = firstSuccessfulAnswerIndex(events);
+  const beforeAnswer = answerIndex >= 0 ? events.slice(0, answerIndex + 1) : events;
+  const finalValidation = [...beforeAnswer].reverse().find((event) => event.type === "checklist_final_validation");
+  if (!finalValidation) {
+    findings.push({
+      severity: "P2",
+      code: "missing_checklist_final_validation",
+      message: "successful answer has no final checklist validation event",
+    });
+    return;
+  }
+  if (finalValidation.allowed !== true) {
+    findings.push({
+      severity: "P1",
+      code: "blocked_checklist_final_validation",
+      message: "successful answer followed a blocked checklist final validation",
+    });
+  }
+  const missing = checklistMissingIds(finalValidation.missing);
+  if (missing.length > 0) {
+    findings.push({
+      severity: "P2",
+      code: "incomplete_checklist_before_answer",
+      message: `final checklist validation missing checkpoints: ${missing.join(", ")}`,
+    });
+  }
+}
+
+function activeToolsIncludeChecklist(events: Array<Record<string, unknown>>): boolean {
+  return events.some((event) => event.type === "active_tools" && Array.isArray(event.tools) && event.tools.includes("checklist"));
+}
+
+function firstSuccessfulAnswerIndex(events: Array<Record<string, unknown>>): number {
+  return events.findIndex((event) => isSuccessfulAnswerToolResult(event) || isSuccessfulAnswerExecutionEnd(event));
+}
+
+function checklistMissingIds(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((entry): entry is string => typeof entry === "string");
 }
 
 function validateOutcomeChecklistLoads(events: Array<Record<string, unknown>>, findings: AuditFinding[]): void {

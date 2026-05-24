@@ -8,7 +8,7 @@
 
 | Attribute | Value |
 |-----------|-------|
-| Active Task IDs | Wave 3 complete; W4A next |
+| Active Task IDs | Wave 3.5 complete; W4A next |
 | Next Checkpoint | Run full `bitgn/pac1-dev` dev session baseline with `BITGN_API_KEY` loaded from local `.env` |
 | Blockers | None known |
 
@@ -26,7 +26,8 @@
 | 2026-05-19 | User confirmed `pi-3` will not be restored; active harness defaults and docs now use `pi-2` only. | High | Accepted |
 | 2026-05-20 | Runtime architecture principles fixed: separate task/harness planes, harness-owned lazy skills, hook-enforced procedural gates, and no agent-visible facade/proxy layer. | High | Accepted |
 | 2026-05-22 | Native Environment concept accepted: the solver should see a task workspace, while BitGN transport/proxy/remote-local details stay in the harness plane. | High | Implemented for W3A prompt layer |
-| 2026-05-22 | Parallelism concept changed: session concurrency is independent of profile count; default `5` sessions on the primary healthy profile, with standby profiles for quota/auth failover. | High | Implemented |
+| 2026-05-22 | Parallelism concept changed: session concurrency is independent of profile count; default `5` sessions on the primary healthy profile, with standby profiles for recoverable profile/infrastructure failover. | High | Implemented |
+| 2026-05-23 | Trial lifecycle safety corrected: unsafe attempts must not call `endTrial` or submit the run; agent state artifacts and Pi session paths must be preserved for recovery. | High | Implemented |
 
 ---
 
@@ -67,5 +68,7 @@ Kickoff decisions:
 - W3A Native Environment prompt layer complete as of `2026-05-23`: monolithic task-workspace system prompt is assembled in `prompt_builder.ts`, runtime AGENTS no longer carries inherited harness instructions, user prompt/tool wording avoids transport/proxy/remote-local/local-skill exceptions, and prompt hygiene audit catches forbidden terms.
 - W3B Harness-owned skills complete as of `2026-05-23`: skills are exposed by compact manifest, loaded lazily through `load_skill`, split into `outcome-decision-checklist` and `self-review-gate`, and blocked from task-data `read`.
 - W3C procedural gates complete as of `2026-05-23`: `outcome` records the decision, mutation tools are blocked until `OUTCOME_OK`, final answer outcome consistency is validated, and gate/final-validation events are audited.
-- W3D session scheduler complete as of `2026-05-23`: `playground-suite` and `session` use session-count queueing, default concurrency `5`, `--parallel` override, primary-profile normal execution, standby activation only for quota/auth failover, and scheduler events in session reports.
+- W3D session scheduler complete as of `2026-05-23`: `playground-suite` and `session` use session-count queueing, default concurrency `5`, `--parallel` override, primary-profile normal execution, standby activation on recoverable profile/infrastructure failure, and scheduler events in session reports.
+- Post-W3D lifecycle correction as of `2026-05-23`: `endTrial` is guarded by closure-safe attempt checks; unsafe trials are left open with `trial_closure_skipped` audit events, Pi session state artifacts, and submission blocking.
 - W3E integration smokes complete as of `2026-05-23`: `npm run typecheck`, `npm run test:smoke`, and live `npm run playground-suite -- --run-name w3e-live-tandem --parallel 2 t01 t02` passed. Live report `logs/sessions/playground_w3e-live-tandem_1779543904436.json` scored `2.000/2`, `answered=2/2`, `audit_ok=2/2`.
+- W35B checklist extension complete as of `2026-05-24`: harness-owned `checklist` tool now seeds an ordered evidence-backed checklist, final-answer validation blocks incomplete checkpoints, and smoke/typecheck passed.

@@ -1,6 +1,6 @@
 ---
 name: outcome-decision-checklist
-description: "Outcome decision checklist for BitGN PAC tasks. Use before calling outcome, before any task workspace mutation, and before final answer outcome selection."
+description: "Outcome decision checklist. Use before calling outcome, before any task workspace mutation, and before final answer outcome selection."
 use-conditions: "Load before recording an outcome decision or deciding whether task mutations are allowed."
 version: "1"
 source: "bitgn-pi-harness"

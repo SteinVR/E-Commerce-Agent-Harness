@@ -6,6 +6,7 @@
 - Owns end-to-end verification after W3A-W3D, not feature-specific unit tests that belong inside those tasks.
 - Compact smoke report written by the TypeScript smoke suite:
   - `logs/project/reports/w3e_integration_smoke.json`
+- Post-W3D correction smoke coverage now also includes runtime/server failover and closure-safe trial lifecycle guards.
 - Live tandem playground report:
   - `logs/sessions/playground_w3e-live-tandem_1779543904436.json`
 
@@ -21,6 +22,7 @@
 | NE-SCHED-DEFAULT | Pass | Smoke scheduler event `scheduler_queue_created` has concurrency `5`. |
 | NE-SCHED-FLAG | Pass | Smoke scheduler event for `--parallel 2` has concurrency `2`; live report also shows concurrency `2`. |
 | NE-SCHED-FAILOVER | Pass | Smoke scheduler emits `scheduler_profile_failover` after quota classification and retries on standby profile. |
+| NE-SCHED-RUNTIME-FAILOVER | Pass | Smoke scheduler emits `scheduler_profile_failover` after runtime/server classification and retries on standby profile. |
 | NE-SCHED-ATTRIBUTION | Pass | Smoke and live reports preserve trial, attempt, profile, retry, score, and audit path. |
 
 ## Verification Log
