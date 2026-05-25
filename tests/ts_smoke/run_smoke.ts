@@ -376,6 +376,99 @@ async function main(): Promise<void> {
   assert.equal(earlyImplementationCompletion.accepted, false);
   assert.equal(earlyImplementationCompletion.accepted ? undefined : earlyImplementationCompletion.blocker, "startup-context");
 
+  const lateOutcomeSkillAudit = new AuditLogger(config.runtimeLogsDir, "smoke_checklist_late_outcome_skill");
+  await lateOutcomeSkillAudit.init();
+  await lateOutcomeSkillAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await lateOutcomeSkillAudit.event({ type: "prompt_assembled", prompt: "late outcome skill smoke" });
+  await lateOutcomeSkillAudit.event({ type: "session_resources", agents_files: [{ path: "AGENTS.md", bytes: 1 }], skills: [] });
+  await lateOutcomeSkillAudit.event({ type: "skill_manifest", skills: manifest });
+  await lateOutcomeSkillAudit.event({
+    type: "active_tools",
+    tools: ["context", "tree", "read", "load_skill", "outcome", "answer", "todo", "checklist"],
+  });
+  const lateOutcomeSkillGate = new ChecklistGate(lateOutcomeSkillAudit);
+  await lateOutcomeSkillGate.seed();
+  let lateOutcomeAnswerSubmitted = false;
+  const lateOutcomeSkillTools = createBitgnTrialTools({
+    proxy: {
+      pcm: async (operation: string) => {
+        if (operation === "context") {
+          return { unix_time: 1700000000, time: "2026-05-24T00:00:00Z" };
+        }
+        if (operation === "tree") {
+          return { root: { name: "/", is_dir: true, children: [] } };
+        }
+        if (operation === "read") {
+          return { path: "/tmp/task/AGENTS.md", content: "# AGENTS\n" };
+        }
+        if (operation === "answer") {
+          lateOutcomeAnswerSubmitted = true;
+        }
+        return {};
+      },
+    } as never,
+    audit: lateOutcomeSkillAudit,
+    harnessUrl: "harness://smoke-late-outcome-skill",
+    outcomeGate: new OutcomeGate(),
+    checklistGate: lateOutcomeSkillGate,
+  });
+  const lateOutcomeSkillToolByName = (name: string) => {
+    const tool = lateOutcomeSkillTools.find((candidate) => candidate.name === name);
+    assert.ok(tool, `missing late outcome skill tool ${name}`);
+    return tool as never as {
+      execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+    };
+  };
+  const lateOutcomeChecklistTool = createChecklistTool(lateOutcomeSkillAudit, lateOutcomeSkillGate) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  const lateOutcomeLoadSkillTool = createLoadSkillTool(skillRegistry, lateOutcomeSkillAudit) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  const lateOutcomeTodoTool = createTodoTool(lateOutcomeSkillAudit) as never as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+  };
+  await lateOutcomeSkillToolByName("context").execute("late-outcome-context", {});
+  await lateOutcomeChecklistTool.execute("late-outcome-context-complete", { action: "complete", id: "startup-context" });
+  await lateOutcomeSkillToolByName("tree").execute("late-outcome-tree", { root: "/", level: 2 });
+  await lateOutcomeChecklistTool.execute("late-outcome-tree-complete", { action: "complete", id: "startup-tree" });
+  await lateOutcomeSkillToolByName("read").execute("late-outcome-read", { path: "AGENTS.md" });
+  await lateOutcomeChecklistTool.execute("late-outcome-workspace-rules", {
+    action: "complete",
+    id: "workspace-rules",
+    note: "AGENTS read",
+  });
+  await lateOutcomeTodoTool.execute("late-outcome-todo", {
+    plan: [
+      { step: "Inspect workspace", status: "completed" },
+      { step: "Record outcome", status: "in_progress" },
+    ],
+  });
+  await lateOutcomeChecklistTool.execute("late-outcome-soft-plan", { action: "complete", id: "soft-plan" });
+  await lateOutcomeSkillToolByName("outcome").execute("late-outcome-before-skill", {
+    outcome: "OUTCOME_OK",
+    reason: "recorded before loading outcome-decision-checklist",
+  });
+  await lateOutcomeLoadSkillTool.execute("late-outcome-skill-load", { name: "outcome-decision-checklist" });
+  await assert.rejects(
+    () =>
+      lateOutcomeChecklistTool.execute("late-outcome-skill-complete", {
+        action: "complete",
+        id: "outcome-checklist-skill",
+      }),
+    /loaded before any accepted outcome decision/,
+  );
+  await assert.rejects(
+    () =>
+      lateOutcomeSkillToolByName("answer").execute("late-outcome-answer", {
+        message: "Done.",
+        outcome: "OUTCOME_OK",
+        refs: ["workspace/readme.md"],
+      }),
+    /outcome-checklist-skill/,
+  );
+  assert.equal(lateOutcomeAnswerSubmitted, false);
+
   await assert.rejects(
     () => checklistTool.execute("checklist-out-of-order", { action: "complete", id: "startup-tree" }),
     /blocked by earlier checkpoint/,

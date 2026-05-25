@@ -186,6 +186,10 @@ export class ChecklistGate {
     for (const id of manualPreconditions) {
       if (!this.isCompleted(id)) {
         missing.push(id);
+        continue;
+      }
+      if (id === "outcome-checklist-skill" && !outcomeChecklistSkillEvidence(events).ok) {
+        missing.push(id);
       }
     }
 
@@ -442,9 +446,7 @@ function evidenceForManualCheckpoint(
         ? { ok: true, reason: "todo snapshot observed", summary: "todo snapshot observed" }
         : { ok: false, reason: "todo must contain a non-empty plan snapshot before this checkpoint can complete" };
     case "outcome-checklist-skill":
-      return hasSuccessfulSkillLoad(events, "outcome-decision-checklist")
-        ? { ok: true, reason: "outcome-decision-checklist loaded", summary: "outcome-decision-checklist loaded" }
-        : { ok: false, reason: "outcome-decision-checklist must be loaded before this checkpoint can complete" };
+      return outcomeChecklistSkillEvidence(events);
     case "outcome-decision":
       return hasAcceptedOutcomeDecision(events)
         ? { ok: true, reason: "outcome decision recorded", summary: "outcome decision recorded" }
@@ -538,16 +540,56 @@ function isFinalValidationCheckpoint(id: ChecklistId): boolean {
 }
 
 function hasSuccessfulSkillLoad(events: AuditEvent[], name: string): boolean {
-  return events.some((event) => {
+  return latestSuccessfulSkillLoadIndex(events, events.length, name) >= 0;
+}
+
+function latestSuccessfulSkillLoadIndex(events: AuditEvent[], beforeIndex: number, name: string): number {
+  for (let index = beforeIndex - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (!event) {
+      continue;
+    }
     if (event.type === "skill_load" && event.name === name) {
-      return true;
+      return index;
     }
     if (event.type !== "tool_result" || event.tool !== "load_skill" || event.is_error === true) {
-      return false;
+      continue;
     }
     const details = event.details && typeof event.details === "object" ? (event.details as Record<string, unknown>) : {};
-    return details.name === name;
-  });
+    if (details.name === name) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function outcomeChecklistSkillEvidence(events: AuditEvent[]): { ok: boolean; reason: string; summary?: string } {
+  const skillName = "outcome-decision-checklist";
+  const acceptedOutcomeIndexes = events
+    .map((event, index) => ({ event, index }))
+    .filter(({ event }) => event.type === "outcome_decision" && event.accepted === true)
+    .map(({ index }) => index);
+
+  if (acceptedOutcomeIndexes.length === 0) {
+    return hasSuccessfulSkillLoad(events, skillName)
+      ? { ok: true, reason: "outcome-decision-checklist loaded", summary: "outcome-decision-checklist loaded" }
+      : { ok: false, reason: "outcome-decision-checklist must be loaded before this checkpoint can complete" };
+  }
+
+  for (const index of acceptedOutcomeIndexes) {
+    if (latestSuccessfulSkillLoadIndex(events, index, skillName) < 0) {
+      return {
+        ok: false,
+        reason: "outcome-decision-checklist must be loaded before any accepted outcome decision",
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    reason: "outcome-decision-checklist loaded before accepted outcome decision",
+    summary: "outcome-decision-checklist loaded before accepted outcome decision",
+  };
 }
 
 function hasAcceptedOutcomeDecision(events: AuditEvent[]): boolean {

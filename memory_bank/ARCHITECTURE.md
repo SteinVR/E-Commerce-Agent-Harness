@@ -8,22 +8,20 @@
 
 ```text
 # About
-Данный проект является идейным продолжением проекта /Users/steinv/Projects/BitGN-Competition. 
-BitGN-Competition основан на Codex CLI Harness, данный проект будет основан на персонализированном PI Agents Harness под задачи BitGN-Competition.
+Этот проект развивает идеи агентного harness-а для решения задач BitGN PAC на базе персонализированного PI Agents Harness.
 
 # Task Statement
-Разработать работающую систему - harness на основе PI Agents, для решения задач BitGN-Competition.
-Система должна поддерживать Skills, internal todo, python environment, а так же быть максимально нативной для решения задач BitGN-Competition.
+Разработать работающую систему - harness на основе PI Agents, для решения задач BitGN PAC.
+Система должна поддерживать Skills, internal todo, python environment, а так же быть максимально нативной для решения задач соревнования.
 
 # Request
-Поскольку агент BitGN-Competition показал неплохие результаты, я предполагаю наследование ключевых элементов. 
 Что должно быть:
 - SystemPrompt наследующий содержание AGENTS.md
 - Инструмент TODO для агента
 - Skills
 - Hooks
 - Отдельная среда - директория для работы агента, обновляемая каждую новую задачу. 
-- Авторизация через oAuth ChatGPT для использования моделей по подписке. А так же механизм нескольких профилей - аналогично тому, что было в BitGN-Competition.
+- Авторизация через oAuth ChatGPT для использования моделей по подписке. А так же механизм нескольких профилей.
 
 # Уточнения
 - В данном проекте PI harness оптимизируется под среду соревнования, с целью достижения максимального удобства работы со средой соревнования для агента. Философия - сделать так, чтобы агент максимально нативно жил в среде соревнования и не знал о внешней ее природе.
@@ -35,9 +33,9 @@ BitGN-Competition основан на Codex CLI Harness, данный проек
 
 ## 1. Project Idea & Philosophy
 
-BitGN-PI is a Pi Coding Agent based harness for solving BitGN PAC tasks on `bitgn/pac1-dev`.
+BitGN is a PAC-style benchmark environment with task-driven trials and scoring.
 
-The project inherits the proven behavioral layer from `BitGN-Competition`: the agent AGENTS.md logic, verification content now split into harness-owned skills, per-trial workspace isolation, ChatGPT OAuth profile rotation, and run logging. The major architectural target is the agent-facing runtime interface: the solver must see a competition-shaped task workspace, not BitGN transport details, proxy mechanics, remote/local explanations, or a shell-visible `bitgn` CLI wrapper.
+This project is a PI Agents-based harness for solving BitGN PAC tasks on `bitgn/pac1-dev`.
 
 Primary success target: score above `40/43` on `bitgn/pac1-dev`.
 
@@ -47,17 +45,16 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 
 - Make the agent live as natively as possible in the competition environment.
 - Keep harness mechanics outside the agent's task environment.
-- Preserve the proven BitGN-Competition behavioral baseline before splitting it into skills.
-- Prefer a working dev-benchmark loop over premature prod optimization.
+- Prefer a working dev-benchmark loop over premature production optimization.
 
 #### Decisions
 
-- Separate task plane and harness plane.
+- Separate the task plane from the harness plane.
 - Hide harness mechanics from the task environment.
 - Keep skills harness-owned, not task data.
 - Load skills lazily from a compact manifest.
 - Do not preload unrelated domain skills.
-- Load outcome decision at the point of need.
+- Load outcome decisions at the point of need.
 - Enforce procedural rules with runtime hooks and gates.
 
 #### Native Environment
@@ -74,7 +71,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 
 - Concurrency is session-based, not profile-based.
 - One healthy primary profile may run many concurrent task sessions.
-- Default concurrency is `5` sessions and must be configurable by CLI flag.
+- Default concurrency is `5` sessions and must be configurable via a CLI flag.
 - Standby profiles stay queued for normal work and take over on recoverable profile/infrastructure failures, including auth, quota, runtime/server, and stall failures.
 - Profile count must not cap normal session parallelism.
 
@@ -82,11 +79,11 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 
 - `endTrial` is a scoring/closure operation and must only run after a closure-safe attempt: accepted `answer`, clean audit validation, and no provider/profile/runtime error.
 - If a profile, quota, auth, server/runtime, stall, provider, or unknown attempt error occurs, the trial must be left open and the run must not be submitted.
-- Failed or unsafe attempts must preserve enough state for post-mortem or manual recovery: audit path, workspace snapshots, Pi session id/file path, and a persisted Pi session-state artifact.
-- Session and playground-suite reports must retain unsafe final attempts as left-open outcomes with closure reason, scheduler attempt attribution, audit path, Pi session id, and Pi session file path; reporting must not silently drop an unclosed trial.
+- Failed or unsafe attempts must preserve enough state for post-mortem or manual recovery: audit path, workspace snapshots, Pi session ID/file path, and a persisted Pi session-state artifact.
+- Session and playground-suite reports must retain unsafe final attempts as left-open outcomes with closure reason, scheduler attempt attribution, audit path, Pi session ID, and Pi session file path; reporting must not silently drop an unclosed trial.
 - Retries may continue from the same open trial when safe. If retrying would risk duplicating already-applied task side effects, the harness must stop retrying that trial, leave it open, log `trial_closure_skipped`, and block run submission.
 - `submitRun` must not be forced by default. Submission is allowed only after every expected trial has a closure-safe scored outcome and clean audit.
-- Harness timeouts must not be shorter than the inherited BitGN-Competition baseline of 20 minutes per trial. Any stall watchdog default or configured floor must be at least that baseline unless the user explicitly approves a lower competition-mode timeout.
+- Harness timeouts must not be shorter than 20 minutes per trial. Any stall watchdog default or configured floor must be at least that baseline unless the user explicitly approves a lower competition-mode timeout.
 
 ---
 
@@ -139,7 +136,7 @@ Rewriting BitGN protocol bindings in TypeScript is deferred until the dev loop w
 
 ## 5. Native Environment Tool Surface
 
-The trial-solving agent sees task workspace tools, not transport details, proxy mechanics, or `bitgn <command>` strings.
+The trial-solving agent works against a task workspace tool surface.
 
 ### Tool Names
 
@@ -286,7 +283,6 @@ The exact physical layout may be adjusted during W1B if Pi package discovery imp
 ## 9. Non-Goals and Boundaries
 
 - No prod benchmark optimization before the dev loop is reliable.
-- No shell-visible `bitgn` CLI as the agent's task interface.
 - No full TypeScript BitGN RPC rewrite in the first milestone.
 - No multi-agent task-solving architecture in the first milestone.
 - No prompt/skill refactor before a whole-AGENTS.md baseline exists.

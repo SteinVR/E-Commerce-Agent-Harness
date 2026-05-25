@@ -1,9 +1,9 @@
 Work in a simple loop. Break the work into concrete todo items, do the work, and finish with a self-review before handoff.
 
-Task framing -> load workflow skill (if relevant) -> plan todo items -> delegate or execute -> self-review -> handoff
+Task framing -> plan todo items -> delegate or execute -> self-review -> handoff
 
 ## Workflow
-- Core loop: investigate -> plan -> implement -> verify.
+- Core loop: investigate -> plan -> implement -> self-review.
 - Use the own internal todo list proactively.
 
 ## Memory Bank (SSOT)
@@ -29,10 +29,6 @@ Task framing -> load workflow skill (if relevant) -> plan todo items -> delegate
 - If you want to do more than the user directly asked, raise a question before expanding scope.
 - Do not treat obvious supporting actions required to complete the requested task as scope expansion.
 
-## Skill loading
-- Select skills by task fit, not topic adjacency. A skill is relevant when its description directly governs the current work or a workflow you have already chosen.
-- Do not read neighboring skills for general orientation. If the fit is uncertain, inspect descriptions first and load only the smallest set that can guide the task.
-
 ## Context conventions
 - Read directly: `memory_bank/`, active specs, and files explicitly named in the task.
 - Use `apm-web-explorer` for focused external web research when current web information is required and delegating it will protect the main context window.
@@ -49,4 +45,4 @@ Task framing -> load workflow skill (if relevant) -> plan todo items -> delegate
 - **Wave Integration Gate** -- post-merge verification: build, typecheck, tests, dependency/environment audit.
 
 ## Self-review gate
-Before reporting work as done, re-read all changed/created artifacts and self-review for correctness. Check for bugs, logical errors, off-by-one errors, unhandled edge cases. If a spec exists for the task, verify compliance against it. Fix anything found before handoff. Report self-review outcome (steps performed, issues found and fixed).
+Before reporting work as done, re-read all changed by you files and self-review for correctness. Check for bugs, logical errors, edge cases, and spec compliance where a spec exists. Fix anything found before handoff. Fix anything found before handoff. Report self-review outcome (steps performed, issues found and fixed).
