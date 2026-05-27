@@ -6,6 +6,9 @@ Task framing -> plan todo items -> delegate or execute -> self-review -> handoff
 - Core loop: investigate -> plan -> implement -> self-review.
 - Use the own internal todo list proactively.
 
+## Verification conventions
+- Verification must be proportional: for text-only edits, inspect the diff, search stale wording if relevant, and self-review; do not run broad checks such as typecheck or full test suites unless the text is generated/schema-bound, a focused test directly asserts the changed contract, or the user asks for it.
+
 ## Memory Bank (SSOT)
 - Directory is `memory_bank/`.
 - **TASKS.md:** grouped, ordered high-level tasks only (lives directly in `memory_bank/`, not inside `tasks/`).
