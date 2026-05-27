@@ -266,6 +266,10 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       }),
       async execute(_id, params) {
         return audited(ctx, "outcome", params, async () => {
+          const checklistValidation = await ctx.checklistGate.validateBeforeOutcome(params.outcome as AnswerOutcome);
+          if (!checklistValidation.allowed) {
+            throw new Error(checklistValidation.reason);
+          }
           const decision = ctx.outcomeGate.decide({
             outcome: params.outcome as AnswerOutcome,
             source: "outcome_tool",

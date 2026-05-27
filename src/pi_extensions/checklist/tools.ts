@@ -5,26 +5,25 @@ import {
   ChecklistGate,
   type ChecklistAction,
   type ChecklistId,
+  type ChecklistOverview,
   type ChecklistSnapshot,
+  type ChecklistVerdict,
   formatChecklistSnapshot,
 } from "../../pi_harness/checklist_gate.js";
 import { type AuditLogger } from "../../pi_harness/audit_log.js";
 
 const CHECKLIST_ACTIONS = ["list", "status", "complete"] as const;
-const ALLOWED_TOP_LEVEL_KEYS = new Set(["action", "id", "note"]);
+const CHECKLIST_VERDICTS = ["PASS", "FAIL"] as const;
+const ALLOWED_TOP_LEVEL_KEYS = new Set(["action", "id", "note", "verdict"]);
 
 type ChecklistToolParams = {
   action: ChecklistAction;
   id?: ChecklistId;
   note?: string;
+  verdict?: ChecklistVerdict;
 };
 
 type ChecklistToolDetails = Record<string, unknown>;
-type ChecklistOverview = {
-  next_required_id?: ChecklistId;
-  missing: ChecklistId[];
-  snapshot: ChecklistSnapshot;
-};
 
 const checklistParametersSchema = Type.Object({
   action: Type.Union([
@@ -34,6 +33,7 @@ const checklistParametersSchema = Type.Object({
   ]),
   id: Type.Optional(Type.String()),
   note: Type.Optional(Type.String()),
+  verdict: Type.Optional(Type.Union([Type.Literal("PASS"), Type.Literal("FAIL")])),
 });
 
 export function createChecklistTool(audit: AuditLogger, gate: ChecklistGate): ToolDefinition {
@@ -46,6 +46,7 @@ export function createChecklistTool(audit: AuditLogger, gate: ChecklistGate): To
       "Use checklist for required ordered checkpoints.",
       "Use todo for the soft working plan; do not treat todo as checklist completion.",
       "Complete checkpoints only when the required evidence exists or the checkpoint explicitly allows a note.",
+      "For reasoning checkpoints, pass verdict=PASS or verdict=FAIL with a concise note.",
     ],
     parameters: checklistParametersSchema,
     async execute(_toolCallId, params) {
@@ -60,7 +61,7 @@ export function createChecklistTool(audit: AuditLogger, gate: ChecklistGate): To
             if (normalized.id === undefined) {
               throw new Error("checklist complete requires an id");
             }
-            const result = await gate.complete(normalized.id, normalized.note);
+            const result = await gate.complete(normalized.id, normalized.note, normalized.verdict);
             if (!result.accepted) {
               throw new Error(result.reason);
             }
@@ -119,6 +120,11 @@ function normalizeChecklistParams(params: Record<string, unknown>): ChecklistToo
       normalized.note = note;
     }
   }
+  if (typeof params.verdict === "string" && CHECKLIST_VERDICTS.includes(params.verdict as ChecklistVerdict)) {
+    normalized.verdict = params.verdict as ChecklistVerdict;
+  } else if (params.verdict !== undefined) {
+    throw new Error(`checklist verdict must be one of ${CHECKLIST_VERDICTS.join(", ")}`);
+  }
   return normalized;
 }
 
@@ -152,6 +158,8 @@ function checklistStatusResult(
         text: [
           `next_required: ${overview.next_required_id ?? "<complete>"}`,
           `missing: ${overview.missing.length > 0 ? overview.missing.join(", ") : "<none>"}`,
+          `failed: ${overview.failed.length > 0 ? overview.failed.join(", ") : "<none>"}`,
+          `next_action: ${overview.next_action}`,
           formatChecklistSnapshot(overview.snapshot, "status"),
         ].join("\n"),
       },

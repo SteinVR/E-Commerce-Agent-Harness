@@ -17,7 +17,7 @@ todo(
   explanation="Optional brief reason for the plan update.",
   plan=[
     { step: "Inspect workspace", status: "completed" },
-    { step: "Decide outcome", status: "in_progress" },
+    { step: "Record mutation permission decision", status: "in_progress" },
     { step: "Verify and answer", status: "pending" }
   ]
 )

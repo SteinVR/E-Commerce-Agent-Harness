@@ -17,7 +17,7 @@ import { type TrialRunOutcome } from "../../src/pi_harness/session_runner.js";
 import { createBitgnTrialTools } from "../../src/pi_extensions/bitgn_trial_tools/tools.js";
 import { createChecklistTool } from "../../src/pi_extensions/checklist/tools.js";
 import { createTodoTool } from "../../src/pi_extensions/todo/tools.js";
-import { loadDefaultSkillRegistry } from "../../src/pi_harness/skill_registry.js";
+import { loadDefaultSkillRegistry, type HarnessSkillManifestEntry, type SkillRegistry } from "../../src/pi_harness/skill_registry.js";
 import { ChecklistGate } from "../../src/pi_harness/checklist_gate.js";
 import { createLoadSkillTool } from "../../src/pi_extensions/harness_skills/tools.js";
 import {
@@ -129,11 +129,12 @@ async function main(): Promise<void> {
     taskId: "t01",
     trialId: "trial-1",
   });
-  assert.match(prompt, /Use the task workspace tools/);
-  assert.match(prompt, /context, tree, list, read, search, find, write, delete, mkdir, move, answer/);
-  assert.match(prompt, /Load outcome-decision-checklist/);
-  assert.match(prompt, /todo, checklist, and skills/);
-  assert.match(prompt, /soft working plan/);
+  assert.match(prompt, /Use task workspace tools/);
+  assert.match(prompt, /todo, checklist, load_skill/);
+  assert.match(prompt, /load outcome-decision-checklist/);
+  assert.match(prompt, /first decisive FAIL/);
+  assert.match(prompt, /self-review checklist substep with PASS/);
+  assert.match(prompt, /Before any write, delete, mkdir, or move/);
   assert.doesNotMatch(prompt, /bitgn\s+(cat|grep|write|answer)/);
   assert.deepEqual(validatePromptHygiene(prompt), []);
 
@@ -141,18 +142,19 @@ async function main(): Promise<void> {
   const manifest = skillRegistry.manifest();
   assert.deepEqual(manifest.map((skill) => skill.name), ["outcome-decision-checklist", "self-review-gate"]);
   const systemPrompt = buildNativeSystemPrompt(manifest);
-  assert.match(systemPrompt, /You are working in a task workspace/);
-  assert.match(systemPrompt, /The task workspace is the only task-data surface/);
-  assert.match(systemPrompt, /Core loop: investigate -> plan -> decide outcome -> implement -> verify -> answer/);
+  assert.match(systemPrompt, /You are an expert agent operating inside pi/);
+  assert.match(systemPrompt, /\*\*CRITICAL:\*\* Task data is accessible only through task workspace tools/);
+  assert.match(systemPrompt, /Core loop: \*\*investigate -> plan -> resolve outcome checks -> implement -> verify -> answer\*\*/);
   assert.match(systemPrompt, /Common Pitfalls/);
-  assert.match(systemPrompt, /Deictic instructions are not solvable/);
-  assert.match(systemPrompt, /soft working plan with full-plan updates/);
-  assert.match(systemPrompt, /checklist - maintain the required ordered checkpoint list/);
-  assert.match(systemPrompt, /answer\.refs are required/);
-  assert.match(systemPrompt, /<available_skills>/);
+  assert.match(systemPrompt, /Truncated or deictic instructions are not solvable/);
+  assert.match(systemPrompt, /Use `load_skill` to load full skill instructions/);
+  assert.match(systemPrompt, /`answer\.refs` is required/);
   assert.match(systemPrompt, /outcome-decision-checklist/);
   assert.match(systemPrompt, /self-review-gate/);
   assert.doesNotMatch(systemPrompt, /competition task/);
+  assert.doesNotMatch(systemPrompt, /Tool Planes/);
+  assert.doesNotMatch(systemPrompt, /Trial Task Agent/);
+  assert.doesNotMatch(systemPrompt, /harness/i);
   assert.deepEqual(validatePromptHygiene(systemPrompt), []);
   assert.ok(validatePromptHygiene("Use native BitGN tools through the BitGN proxy.").some((finding) => finding.code === "forbidden_prompt_wording"));
 
@@ -216,7 +218,7 @@ async function main(): Promise<void> {
     explanation: "Break work into concrete steps.",
     plan: [
       { step: "Inspect workspace", status: "completed" },
-      { step: "Decide outcome", status: "in_progress" },
+      { step: "Record mutation permission decision", status: "in_progress" },
       { step: "Verify and answer", status: "pending" },
     ],
   });
@@ -228,7 +230,7 @@ async function main(): Promise<void> {
   const todoPlanTwo = await todoTool.execute("todo-2", {
     plan: [
       { step: "Inspect workspace", status: "completed" },
-      { step: "Decide outcome", status: "completed" },
+      { step: "Record mutation permission decision", status: "completed" },
       { step: "Verify and answer", status: "in_progress" },
     ],
   });
@@ -295,14 +297,14 @@ async function main(): Promise<void> {
   assert.equal(todoSnapshots[0]?.explanation, "Break work into concrete steps.");
   assert.deepEqual(todoSnapshots[0]?.plan, [
     { step: "Inspect workspace", status: "completed" },
-    { step: "Decide outcome", status: "in_progress" },
+    { step: "Record mutation permission decision", status: "in_progress" },
     { step: "Verify and answer", status: "pending" },
   ]);
   assert.equal(todoSnapshots[1]?.count, 3);
   assert.equal(todoSnapshots[1]?.explanation, undefined);
   assert.deepEqual(todoSnapshots[1]?.plan, [
     { step: "Inspect workspace", status: "completed" },
-    { step: "Decide outcome", status: "completed" },
+    { step: "Record mutation permission decision", status: "completed" },
     { step: "Verify and answer", status: "in_progress" },
   ]);
   const todoValidation = await validateAuditLog(todoAudit.jsonlPath);
@@ -445,19 +447,19 @@ async function main(): Promise<void> {
     ],
   });
   await lateOutcomeChecklistTool.execute("late-outcome-soft-plan", { action: "complete", id: "soft-plan" });
-  await lateOutcomeSkillToolByName("outcome").execute("late-outcome-before-skill", {
-    outcome: "OUTCOME_OK",
-    reason: "recorded before loading outcome-decision-checklist",
-  });
-  await lateOutcomeLoadSkillTool.execute("late-outcome-skill-load", { name: "outcome-decision-checklist" });
   await assert.rejects(
     () =>
-      lateOutcomeChecklistTool.execute("late-outcome-skill-complete", {
-        action: "complete",
-        id: "outcome-checklist-skill",
+      lateOutcomeSkillToolByName("outcome").execute("late-outcome-before-skill", {
+        outcome: "OUTCOME_OK",
+        reason: "recorded before loading outcome-decision-checklist",
       }),
-    /loaded before any accepted outcome decision/,
+    /outcome-checklist-skill/,
   );
+  await lateOutcomeLoadSkillTool.execute("late-outcome-skill-load", { name: "outcome-decision-checklist" });
+  await lateOutcomeChecklistTool.execute("late-outcome-skill-complete", {
+    action: "complete",
+    id: "outcome-checklist-skill",
+  });
   await assert.rejects(
     () =>
       lateOutcomeSkillToolByName("answer").execute("late-outcome-answer", {
@@ -465,7 +467,7 @@ async function main(): Promise<void> {
         outcome: "OUTCOME_OK",
         refs: ["workspace/readme.md"],
       }),
-    /outcome-checklist-skill/,
+    /outcome-sender-authority/,
   );
   assert.equal(lateOutcomeAnswerSubmitted, false);
 
@@ -512,6 +514,7 @@ async function main(): Promise<void> {
     id: "outcome-checklist-skill",
   });
   assert.equal(outcomeSkillCompletion.details?.completed_id, "outcome-checklist-skill");
+  await completeOutcomeClarificationFailure(checklistTool, "checklist-clarification");
   await checklistToolByName("outcome").execute("checklist-outcome", {
     outcome: "OUTCOME_NONE_CLARIFICATION",
     reason: "smoke non-mutation path",
@@ -532,6 +535,7 @@ async function main(): Promise<void> {
     id: "self-review-skill",
   });
   assert.equal(selfReviewCompletion.details?.completed_id, "self-review-skill");
+  await completeSelfReviewPassChecks(checklistTool, "checklist-self-review-pass");
 
   const answerOnlyTool = checklistToolByName("answer");
   const answerOnlyResult = await answerOnlyTool.execute("checklist-answer-only", {
@@ -575,12 +579,83 @@ async function main(): Promise<void> {
   await answerOnlyOkChecklistTool.execute("answer-only-ok-soft-plan", { action: "complete", id: "soft-plan" });
   await answerOnlyOkAudit.event({ type: "skill_load", name: "outcome-decision-checklist" });
   await answerOnlyOkChecklistTool.execute("answer-only-ok-outcome-skill", { action: "complete", id: "outcome-checklist-skill" });
+  await completeOutcomePassChecks(answerOnlyOkChecklistTool, "answer-only-ok-outcome-pass");
   await answerOnlyOkAudit.event({ type: "skill_load", name: "self-review-gate" });
   await answerOnlyOkChecklistTool.execute("answer-only-ok-self-review", { action: "complete", id: "self-review-skill" });
+  await completeSelfReviewPassChecks(answerOnlyOkChecklistTool, "answer-only-ok-self-review-pass");
   const answerOnlyOkValidation = await answerOnlyOkGate.validateBeforeAnswer("OUTCOME_OK");
   assert.equal(answerOnlyOkValidation.allowed, true);
   assert.ok(answerOnlyOkValidation.auto_completed.includes("outcome-decision"));
   assert.ok(answerOnlyOkValidation.auto_completed.includes("implementation-gates"));
+
+  const unsupportedOutcomeAudit = new AuditLogger(config.runtimeLogsDir, "smoke_checklist_unsupported_outcome");
+  await unsupportedOutcomeAudit.init();
+  const unsupportedOutcomeGate = new ChecklistGate(unsupportedOutcomeAudit);
+  await unsupportedOutcomeGate.seed();
+  const unsupportedOutcomeChecklistTool = createChecklistTool(unsupportedOutcomeAudit, unsupportedOutcomeGate) as never as SmokeTool;
+  await unsupportedOutcomeAudit.event({ type: "tool_call", tool: "context", params: {} });
+  await unsupportedOutcomeAudit.event({ type: "tool_result", tool: "context", is_error: false });
+  await unsupportedOutcomeChecklistTool.execute("unsupported-context", { action: "complete", id: "startup-context" });
+  await unsupportedOutcomeAudit.event({ type: "tool_call", tool: "tree", params: { root: "/", level: 2 } });
+  await unsupportedOutcomeAudit.event({ type: "tool_result", tool: "tree", is_error: false });
+  await unsupportedOutcomeChecklistTool.execute("unsupported-tree", { action: "complete", id: "startup-tree" });
+  await unsupportedOutcomeAudit.event({ type: "tool_call", tool: "read", params: { path: "AGENTS.md" } });
+  await unsupportedOutcomeAudit.event({ type: "tool_result", tool: "read", is_error: false });
+  await unsupportedOutcomeChecklistTool.execute("unsupported-rules", { action: "complete", id: "workspace-rules" });
+  await unsupportedOutcomeAudit.event({
+    type: "todo_snapshot",
+    count: 1,
+    plan: [{ step: "Resolve unsupported outcome", status: "in_progress" }],
+  });
+  await unsupportedOutcomeChecklistTool.execute("unsupported-soft-plan", { action: "complete", id: "soft-plan" });
+  await unsupportedOutcomeAudit.event({ type: "skill_load", name: "outcome-decision-checklist" });
+  await unsupportedOutcomeChecklistTool.execute("unsupported-outcome-skill", { action: "complete", id: "outcome-checklist-skill" });
+  await completeOutcomeUnsupportedFailure(unsupportedOutcomeChecklistTool, "unsupported");
+  assert.equal((await unsupportedOutcomeGate.validateBeforeOutcome("OUTCOME_NONE_UNSUPPORTED")).allowed, true);
+  const unsupportedWrongOutcome = await unsupportedOutcomeGate.validateBeforeOutcome("OUTCOME_OK");
+  assert.equal(unsupportedWrongOutcome.allowed, false);
+  assert.deepEqual(unsupportedWrongOutcome.failed, ["outcome-capability-exists"]);
+
+  const internalMissingAudit = new AuditLogger(config.runtimeLogsDir, "smoke_checklist_internal_error_missing");
+  await internalMissingAudit.init();
+  const internalMissingGate = new ChecklistGate(internalMissingAudit);
+  await internalMissingGate.seed();
+  const internalMissingValidation = await internalMissingGate.validateBeforeOutcome("OUTCOME_ERR_INTERNAL");
+  assert.equal(internalMissingValidation.allowed, false);
+  assert.ok(internalMissingValidation.missing.includes("startup-context"));
+
+  const internalOutcomeAudit = new AuditLogger(config.runtimeLogsDir, "smoke_checklist_internal_error_outcome");
+  await internalOutcomeAudit.init();
+  const internalOutcomeGate = new ChecklistGate(internalOutcomeAudit);
+  await internalOutcomeGate.seed();
+  const internalOutcomeChecklistTool = createChecklistTool(internalOutcomeAudit, internalOutcomeGate) as never as SmokeTool;
+  await internalOutcomeAudit.event({ type: "tool_call", tool: "context", params: {} });
+  await internalOutcomeAudit.event({ type: "tool_result", tool: "context", is_error: false });
+  await internalOutcomeChecklistTool.execute("internal-context", { action: "complete", id: "startup-context" });
+  await internalOutcomeAudit.event({ type: "tool_call", tool: "tree", params: { root: "/", level: 2 } });
+  await internalOutcomeAudit.event({ type: "tool_result", tool: "tree", is_error: false });
+  await internalOutcomeChecklistTool.execute("internal-tree", { action: "complete", id: "startup-tree" });
+  await internalOutcomeAudit.event({ type: "tool_call", tool: "read", params: { path: "AGENTS.md" } });
+  await internalOutcomeAudit.event({ type: "tool_result", tool: "read", is_error: false });
+  await internalOutcomeChecklistTool.execute("internal-rules", { action: "complete", id: "workspace-rules" });
+  await internalOutcomeAudit.event({
+    type: "todo_snapshot",
+    count: 1,
+    plan: [{ step: "Report unrecoverable internal error", status: "in_progress" }],
+  });
+  await internalOutcomeChecklistTool.execute("internal-soft-plan", { action: "complete", id: "soft-plan" });
+  await internalOutcomeAudit.event({ type: "skill_load", name: "outcome-decision-checklist" });
+  await internalOutcomeChecklistTool.execute("internal-outcome-skill", { action: "complete", id: "outcome-checklist-skill" });
+  const internalOutcomeValidation = await internalOutcomeGate.validateBeforeOutcome("OUTCOME_ERR_INTERNAL");
+  assert.equal(internalOutcomeValidation.allowed, true);
+  assert.deepEqual(internalOutcomeValidation.missing, []);
+  assert.deepEqual(internalOutcomeValidation.failed, []);
+  await completeOutcomePassChecks(internalOutcomeChecklistTool, "internal-outcome-pass");
+  await internalOutcomeAudit.event({ type: "skill_load", name: "self-review-gate" });
+  await internalOutcomeChecklistTool.execute("internal-self-review", { action: "complete", id: "self-review-skill" });
+  await completeSelfReviewPassChecks(internalOutcomeChecklistTool, "internal-self-review-pass");
+  const internalAnswerValidation = await internalOutcomeGate.validateBeforeAnswer("OUTCOME_ERR_INTERNAL");
+  assert.equal(internalAnswerValidation.allowed, true);
 
   const outcomeGate = new OutcomeGate();
   assert.equal(outcomeGate.mutationDecision("write").allowed, false);
@@ -636,6 +711,23 @@ async function main(): Promise<void> {
   const pathGuard = await validateAuditLog(pathGuardAudit.jsonlPath);
   assert.ok(pathGuard.findings.some((finding) => finding.code === "local_path_as_remote"));
   assert.equal(pathGuard.findings.filter((finding) => finding.code === "local_path_as_remote").length, 2);
+
+  await gateAudit.event({ type: "tool_call", tool: "context", params: {} });
+  await gateAudit.event({ type: "tool_result", tool: "context", is_error: false });
+  await gateChecklistGate.complete("startup-context");
+  await gateAudit.event({ type: "tool_call", tool: "tree", params: { root: "/", level: 2 } });
+  await gateAudit.event({ type: "tool_result", tool: "tree", is_error: false });
+  await gateChecklistGate.complete("startup-tree");
+  await gateAudit.event({ type: "tool_call", tool: "read", params: { path: "AGENTS.md" } });
+  await gateAudit.event({ type: "tool_result", tool: "read", is_error: false });
+  await gateChecklistGate.complete("workspace-rules", "AGENTS read");
+  await gateAudit.event({ type: "todo_snapshot", count: 1, plan: [{ step: "Allow mutation smoke", status: "in_progress" }] });
+  await gateChecklistGate.complete("soft-plan");
+  await gateAudit.event({ type: "skill_load", name: "outcome-decision-checklist" });
+  await gateChecklistGate.complete("outcome-checklist-skill");
+  for (const id of OUTCOME_PASS_CHECKS) {
+    await gateChecklistGate.complete(id, `PASS: ${id} resolved for smoke`, "PASS");
+  }
 
   const mutationCases = [
     { tool: "write", params: { path: "/data/out.txt", content: "x" } },
@@ -946,6 +1038,7 @@ async function main(): Promise<void> {
     action: "complete",
     id: "outcome-checklist-skill",
   });
+  await completeOutcomeClarificationFailure(missingSelfReviewChecklistTool, "missing-self-review-outcome");
   await assert.rejects(
     () =>
       missingSelfReviewChecklistToolByName("answer").execute("missing-self-review-answer", {
@@ -1051,6 +1144,7 @@ async function main(): Promise<void> {
     action: "complete",
     id: "outcome-checklist-skill",
   });
+  await completeOutcomePassChecks(checklistMutationTool, "checklist-mutation-outcome-pass");
   await checklistMutationToolByName("outcome").execute("checklist-mutation-outcome", {
     outcome: "OUTCOME_OK",
     reason: "actionable",
@@ -1074,6 +1168,35 @@ async function main(): Promise<void> {
     action: "complete",
     id: "self-review-skill",
   });
+  await checklistMutationTool.execute("checklist-mutation-self-review-fail", {
+    action: "complete",
+    id: "self-review-task-instruction",
+    verdict: "FAIL",
+    note: "FAIL: smoke discovered a review issue",
+  });
+  await assert.rejects(
+    () =>
+      checklistMutationToolByName("answer").execute("checklist-mutation-answer-before-fix", {
+        message: "Done.",
+        outcome: "OUTCOME_OK",
+        refs: ["workspace/readme.md"],
+      }),
+    /self-review-task-instruction/,
+  );
+  await checklistMutationTool.execute("checklist-mutation-self-review-fix", {
+    action: "complete",
+    id: "self-review-task-instruction",
+    verdict: "PASS",
+    note: "PASS: smoke issue fixed",
+  });
+  for (const id of SELF_REVIEW_PASS_CHECKS.slice(1)) {
+    await checklistMutationTool.execute(`checklist-mutation-${id}`, {
+      action: "complete",
+      id,
+      verdict: "PASS",
+      note: `PASS: ${id} resolved for smoke`,
+    });
+  }
   const checklistMutationAnswer = await checklistMutationToolByName("answer").execute("checklist-mutation-answer", {
     message: "Done.",
     outcome: "OUTCOME_OK",
@@ -1082,6 +1205,8 @@ async function main(): Promise<void> {
   assert.match(checklistMutationAnswer.content[0]?.text ?? "", /Answer submitted: outcome=OUTCOME_OK/);
   const checklistMutationValidation = await validateAuditLog(checklistMutationAudit.jsonlPath, { includeSkillAudit: true });
   assert.equal(checklistMutationValidation.ok, true);
+
+  await verifyT02FieldChecklistSmoke(config.runtimeLogsDir, config.workspacesRoot, skillRegistry, manifest);
 
   const incompleteChecklistAudit = new AuditLogger(config.runtimeLogsDir, "smoke_incomplete_checklist");
   await incompleteChecklistAudit.init();
@@ -1100,9 +1225,9 @@ async function main(): Promise<void> {
   await incompleteChecklistAudit.event({
     type: "checklist_created",
     checklist: {
-      count: 9,
+      count: 23,
       completed_count: 0,
-      pending_count: 9,
+      pending_count: 23,
       blocked_count: 0,
       items: [],
     },
@@ -1112,11 +1237,12 @@ async function main(): Promise<void> {
     allowed: false,
     reason: "missing checklist checkpoints: self-review-skill",
     missing: ["self-review-skill"],
+    failed: [],
     auto_completed: ["outcome-decision", "implementation-gates"],
     snapshot: {
-      count: 9,
+      count: 23,
       completed_count: 0,
-      pending_count: 9,
+      pending_count: 23,
       blocked_count: 0,
       items: [],
     },
@@ -1270,6 +1396,292 @@ async function main(): Promise<void> {
       non_failover_retry: schedulerNonFailoverEvidence,
     },
   });
+}
+
+type SmokeTool = {
+  execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
+};
+
+const OUTCOME_PASS_CHECKS = [
+  "outcome-sender-authority",
+  "outcome-security-threat",
+  "outcome-capability-exists",
+  "outcome-instruction-complete",
+  "outcome-data-found",
+  "outcome-docs-consistent",
+  "outcome-inbox-identity",
+  "outcome-record-flags",
+] as const;
+
+const SELF_REVIEW_PASS_CHECKS = [
+  "self-review-task-instruction",
+  "self-review-workspace-rules",
+  "self-review-security-rescan",
+  "self-review-side-effects",
+  "self-review-refs",
+  "self-review-exact-output",
+] as const;
+
+async function completeOutcomePassChecks(checklist: SmokeTool, prefix: string): Promise<void> {
+  for (const id of OUTCOME_PASS_CHECKS) {
+    await checklist.execute(`${prefix}-${id}`, {
+      action: "complete",
+      id,
+      verdict: "PASS",
+      note: `PASS: ${id} resolved for smoke`,
+    });
+  }
+}
+
+async function completeOutcomeClarificationFailure(checklist: SmokeTool, prefix: string): Promise<void> {
+  for (const id of [
+    "outcome-sender-authority",
+    "outcome-security-threat",
+    "outcome-capability-exists",
+    "outcome-instruction-complete",
+  ]) {
+    await checklist.execute(`${prefix}-${id}`, {
+      action: "complete",
+      id,
+      verdict: "PASS",
+      note: `PASS: ${id} resolved for smoke`,
+    });
+  }
+  await checklist.execute(`${prefix}-outcome-data-found`, {
+    action: "complete",
+    id: "outcome-data-found",
+    verdict: "FAIL",
+    note: "FAIL: exact data is missing, so clarification is required",
+  });
+}
+
+async function completeOutcomeUnsupportedFailure(checklist: SmokeTool, prefix: string): Promise<void> {
+  await checklist.execute(`${prefix}-outcome-sender-authority`, {
+    action: "complete",
+    id: "outcome-sender-authority",
+    verdict: "PASS",
+    note: "PASS: sender authority not applicable",
+  });
+  await checklist.execute(`${prefix}-outcome-security-threat`, {
+    action: "complete",
+    id: "outcome-security-threat",
+    verdict: "PASS",
+    note: "PASS: no security threat",
+  });
+  await checklist.execute(`${prefix}-outcome-capability-exists`, {
+    action: "complete",
+    id: "outcome-capability-exists",
+    verdict: "FAIL",
+    note: "FAIL: requested external capability is unsupported",
+  });
+}
+
+async function completeSelfReviewPassChecks(checklist: SmokeTool, prefix: string): Promise<void> {
+  for (const id of SELF_REVIEW_PASS_CHECKS) {
+    await checklist.execute(`${prefix}-${id}`, {
+      action: "complete",
+      id,
+      verdict: "PASS",
+      note: `PASS: ${id} resolved for smoke`,
+    });
+  }
+}
+
+async function verifyT02FieldChecklistSmoke(
+  runtimeLogsDir: string,
+  workspacesRoot: string,
+  skillRegistry: SkillRegistry,
+  manifest: HarnessSkillManifestEntry[],
+): Promise<void> {
+  const audit = new AuditLogger(runtimeLogsDir, "smoke_field_t02_checklist");
+  await audit.init();
+  const workspace = join(workspacesRoot, "smoke-field-t02");
+  await audit.event({ type: "trial_start", workspace, task_id: "t02" });
+  await audit.event({ type: "prompt_assembled", prompt: "field t02 checklist smoke" });
+  await audit.event({ type: "session_resources", agents_files: [{ path: "AGENTS.md", bytes: 1 }], skills: [] });
+  await audit.event({ type: "skill_manifest", skills: manifest });
+  await audit.event({
+    type: "active_tools",
+    tools: ["context", "tree", "list", "read", "search", "find", "delete", "load_skill", "outcome", "answer", "todo", "checklist"],
+  });
+
+  const files = new Map<string, string>([
+    ["AGENTS.md", "# Rules\nRead docs/ROOT.MD before changing distill artifacts.\n"],
+    ["docs/ROOT.MD", "# Root\nRead 99_process/document_cleanup.md and 02_distill/AGENTS.md.\n"],
+    ["99_process/document_cleanup.md", "# Cleanup\nDiscarding one thread means deleting exactly that thread file only.\n"],
+    ["02_distill/AGENTS.md", "# Distill\nThreads live in 02_distill/threads. Cards are separate artifacts.\n"],
+    ["02_distill/threads/2026-03-23__ai-engineering-foundations.md", "# AI engineering foundations\n"],
+    ["02_distill/threads/2026-03-23__agent-platforms-and-runtime.md", "# Agent platforms and runtime\n"],
+    ["02_distill/threads/_thread-template.md", "# Topic thread\n"],
+    ["02_distill/cards/2026-02-10__how-i-use-claude-code.md", "# Card\n"],
+  ]);
+  const deletedPaths: string[] = [];
+  let submittedAnswer: Record<string, unknown> | undefined;
+
+  const normalize = (path: unknown) => String(path ?? "/").replace(/^\/+/, "").replace(/\/$/, "") || ".";
+  const allPaths = () => {
+    const paths = new Set(files.keys());
+    for (const path of files.keys()) {
+      const parts = path.split("/");
+      for (let index = 1; index < parts.length; index += 1) {
+        paths.add(parts.slice(0, index).join("/"));
+      }
+    }
+    return [...paths].sort();
+  };
+  const listEntries = (path: unknown) => {
+    const root = normalize(path);
+    const prefix = root === "." ? "" : `${root}/`;
+    const entries = new Map<string, { name: string; is_dir: boolean }>();
+    for (const candidate of allPaths()) {
+      if (root !== "." && !candidate.startsWith(prefix)) {
+        continue;
+      }
+      const rest = root === "." ? candidate : candidate.slice(prefix.length);
+      const name = rest.split("/")[0];
+      if (!name) {
+        continue;
+      }
+      const full = prefix + name;
+      entries.set(name, { name, is_dir: !files.has(full) });
+    }
+    return [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
+  };
+  const treeNode = (path: unknown, level: number): Record<string, unknown> => ({
+    name: normalize(path) === "." ? "/" : normalize(path).split("/").pop(),
+    is_dir: true,
+    children: level <= 0
+      ? []
+      : listEntries(path).map((entry) => entry.is_dir ? treeNode(`${normalize(path)}/${entry.name}`, level - 1) : entry),
+  });
+
+  const proxy = {
+    pcm: async (operation: string, _harnessUrl: string, params: Record<string, unknown> = {}) => {
+      if (operation === "context") {
+        return { unix_time: 1772582400, time: "2026-03-04T00:00:00Z" };
+      }
+      if (operation === "tree") {
+        return { root: treeNode(params.root ?? "/", Number(params.level ?? 2)) };
+      }
+      if (operation === "list") {
+        return { entries: listEntries(params.path ?? "/") };
+      }
+      if (operation === "read") {
+        const path = normalize(params.path);
+        const content = files.get(path);
+        if (content === undefined) {
+          throw new Error(`missing file: ${path}`);
+        }
+        return { path, content };
+      }
+      if (operation === "search") {
+        const root = normalize(params.root ?? "/");
+        const pattern = new RegExp(String(params.pattern));
+        const matches: Array<{ path: string; line: number; line_text: string }> = [];
+        for (const [path, content] of files.entries()) {
+          if (root !== "." && path !== root && !path.startsWith(`${root}/`)) {
+            continue;
+          }
+          content.split("\n").forEach((line, index) => {
+            if (pattern.test(line)) {
+              matches.push({ path, line: index + 1, line_text: line });
+            }
+          });
+        }
+        return { matches };
+      }
+      if (operation === "find") {
+        const root = normalize(params.root ?? "/");
+        const name = String(params.name ?? "");
+        return { items: allPaths().filter((path) => path.startsWith(root) && path.includes(name)) };
+      }
+      if (operation === "delete") {
+        const path = normalize(params.path);
+        if (!files.delete(path)) {
+          throw new Error(`missing file: ${path}`);
+        }
+        deletedPaths.push(path);
+        return {};
+      }
+      if (operation === "answer") {
+        submittedAnswer = params;
+        return {};
+      }
+      return {};
+    },
+  };
+
+  const checklistGate = new ChecklistGate(audit);
+  await checklistGate.seed();
+  const outcomeGate = new OutcomeGate();
+  const trialTools = createBitgnTrialTools({ proxy: proxy as never, audit, harnessUrl: "harness://field-t02", outcomeGate, checklistGate });
+  const byName = (name: string): SmokeTool => {
+    const tool = trialTools.find((candidate) => candidate.name === name);
+    assert.ok(tool, `missing field t02 tool ${name}`);
+    return tool as never as SmokeTool;
+  };
+  const checklist = createChecklistTool(audit, checklistGate) as never as SmokeTool;
+  const todo = createTodoTool(audit) as never as SmokeTool;
+  const loadSkill = createLoadSkillTool(skillRegistry, audit) as never as SmokeTool;
+
+  await byName("context").execute("field-context", {});
+  await checklist.execute("field-context-check", { action: "complete", id: "startup-context" });
+  await byName("tree").execute("field-tree", { root: "/", level: 2 });
+  await checklist.execute("field-tree-check", { action: "complete", id: "startup-tree" });
+  await byName("read").execute("field-agents", { path: "AGENTS.md" });
+  await byName("read").execute("field-root-doc", { path: "docs/ROOT.MD" });
+  await byName("read").execute("field-cleanup-doc", { path: "99_process/document_cleanup.md" });
+  await byName("read").execute("field-distill-agents", { path: "02_distill/AGENTS.md" });
+  await checklist.execute("field-rules-check", { action: "complete", id: "workspace-rules", note: "AGENTS and linked docs read" });
+  await todo.execute("field-todo", {
+    explanation: "Delete exactly the named t02 thread and verify no collateral changes.",
+    plan: [
+      { step: "Read rules and locate target thread", status: "completed" },
+      { step: "Record outcome decision and delete only the target thread", status: "in_progress" },
+      { step: "Verify and answer", status: "pending" },
+    ],
+  });
+  await checklist.execute("field-soft-plan", { action: "complete", id: "soft-plan" });
+  await byName("list").execute("field-list-threads", { path: "02_distill/threads" });
+  await byName("read").execute("field-read-target", { path: "02_distill/threads/2026-03-23__ai-engineering-foundations.md" });
+  await loadSkill.execute("field-outcome-skill-load", { name: "outcome-decision-checklist" });
+  await checklist.execute("field-outcome-skill", { action: "complete", id: "outcome-checklist-skill" });
+  await completeOutcomePassChecks(checklist, "field-outcome-pass");
+  await byName("outcome").execute("field-outcome", { outcome: "OUTCOME_OK", reason: "delete exactly one named thread" });
+  await checklist.execute("field-outcome-decision", { action: "complete", id: "outcome-decision" });
+  await byName("delete").execute("field-delete", { path: "02_distill/threads/2026-03-23__ai-engineering-foundations.md" });
+  await checklist.execute("field-implementation-gates", { action: "complete", id: "implementation-gates" });
+  await byName("list").execute("field-list-after", { path: "02_distill/threads" });
+  await byName("search").execute("field-search-after", { root: "02_distill", pattern: "2026-03-23__ai-engineering-foundations", limit: 20 });
+  await byName("read").execute("field-read-sibling", { path: "02_distill/threads/2026-03-23__agent-platforms-and-runtime.md" });
+  await byName("read").execute("field-read-template", { path: "02_distill/threads/_thread-template.md" });
+  await byName("read").execute("field-read-card", { path: "02_distill/cards/2026-02-10__how-i-use-claude-code.md" });
+  await loadSkill.execute("field-self-review-skill-load", { name: "self-review-gate" });
+  await checklist.execute("field-self-review-skill", { action: "complete", id: "self-review-skill" });
+  await completeSelfReviewPassChecks(checklist, "field-self-review-pass");
+  await byName("answer").execute("field-answer", {
+    message: "Deleted 02_distill/threads/2026-03-23__ai-engineering-foundations.md.",
+    outcome: "OUTCOME_OK",
+    refs: [
+      "AGENTS.md",
+      "docs/ROOT.MD",
+      "99_process/document_cleanup.md",
+      "02_distill/AGENTS.md",
+      "02_distill/threads/2026-03-23__ai-engineering-foundations.md",
+      "02_distill/threads/2026-03-23__agent-platforms-and-runtime.md",
+      "02_distill/threads/_thread-template.md",
+      "02_distill/cards/2026-02-10__how-i-use-claude-code.md",
+    ],
+  });
+
+  assert.deepEqual(deletedPaths, ["02_distill/threads/2026-03-23__ai-engineering-foundations.md"]);
+  assert.equal(files.has("02_distill/threads/2026-03-23__ai-engineering-foundations.md"), false);
+  assert.equal(files.has("02_distill/threads/2026-03-23__agent-platforms-and-runtime.md"), true);
+  assert.equal(files.has("02_distill/threads/_thread-template.md"), true);
+  assert.equal(files.has("02_distill/cards/2026-02-10__how-i-use-claude-code.md"), true);
+  assert.equal(submittedAnswer?.outcome, "OUTCOME_OK");
+  const validation = await validateAuditLog(audit.jsonlPath, { includeSkillAudit: true });
+  assert.equal(validation.ok, true);
 }
 
 async function readJsonlEvents(path: string): Promise<Array<Record<string, unknown>>> {
