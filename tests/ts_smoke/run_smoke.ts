@@ -230,10 +230,20 @@ async function main(): Promise<void> {
   };
   const loadedOutcomeSkill = await loadSkillTool.execute("skill-1", { name: "outcome-decision-checklist" });
   assert.equal(loadedOutcomeSkill.details?.name, "outcome-decision-checklist");
-  assert.match(loadedOutcomeSkill.content[0]?.text ?? "", /Outcome Decision Checklist/);
+  const loadedOutcomeSkillText = loadedOutcomeSkill.content[0]?.text ?? "";
+  assert.match(loadedOutcomeSkillText, /Outcome Decision Checklist/);
+  assert.match(loadedOutcomeSkillText, /This is a gate, not a formality/);
+  assert.match(loadedOutcomeSkillText, /Every `PASS` note must name the concrete evidence/);
+  assert.match(loadedOutcomeSkillText, /PASS evidence/);
+  assert.match(loadedOutcomeSkillText, /FAIL path/);
   const loadedSelfReviewSkill = await loadSkillTool.execute("skill-2", { name: "self-review-gate" });
   assert.equal(loadedSelfReviewSkill.details?.name, "self-review-gate");
-  assert.match(loadedSelfReviewSkill.content[0]?.text ?? "", /Self-Review Gate/);
+  const loadedSelfReviewSkillText = loadedSelfReviewSkill.content[0]?.text ?? "";
+  assert.match(loadedSelfReviewSkillText, /Self-Review Gate/);
+  assert.match(loadedSelfReviewSkillText, /This skill is the last gate before `answer`/);
+  assert.match(loadedSelfReviewSkillText, /Use `PASS` only when the check is actually satisfied/);
+  assert.match(loadedSelfReviewSkillText, /PASS evidence/);
+  assert.match(loadedSelfReviewSkillText, /FAIL path/);
   await assert.rejects(() => loadSkillTool.execute("skill-3", { name: "verification" }), /unknown skill/);
 
   const todoAudit = new AuditLogger(config.runtimeLogsDir, "smoke_todo_plan");
