@@ -30,6 +30,7 @@ export type TrialToolContext = {
   harnessUrl: string;
   outcomeGate: OutcomeGate;
   checklistGate: ChecklistGate;
+  mutationBlockReason?: (() => string | undefined) | undefined;
 };
 
 type TextDetails = Record<string, unknown>;
@@ -345,6 +346,18 @@ function isPlanningRef(ref: string): boolean {
 }
 
 async function requireMutationPermission(ctx: TrialToolContext, tool: MutationToolName): Promise<void> {
+  const blockReason = ctx.mutationBlockReason?.();
+  if (blockReason) {
+    const decision = {
+      allowed: false,
+      state: ctx.outcomeGate.state,
+      tool,
+      reason: blockReason,
+    };
+    await ctx.audit.event({ type: "mutation_gate", ...decision });
+    throw new Error(blockReason);
+  }
+
   const decision = ctx.outcomeGate.mutationDecision(tool);
   await ctx.audit.event({ type: "mutation_gate", ...decision });
   if (!decision.allowed) {

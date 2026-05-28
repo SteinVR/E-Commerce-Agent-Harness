@@ -6,14 +6,26 @@ import { writeJson } from "../../src/shared/fs.js";
 import { AuditLogger, redact } from "../../src/pi_harness/audit_log.js";
 import { auditLogHasSuccessfulSideEffect, validateAuditLog, validatePromptHygiene } from "../../src/pi_harness/audit_validator.js";
 import { BASELINE_TRIAL_TIMEOUT_MS, harnessConfigFromEnv, parseProfileList } from "../../src/pi_harness/config.js";
-import { buildNativeSystemPrompt, buildTrialPrompt, buildVerificationReminder } from "../../src/pi_harness/prompt_builder.js";
+import {
+  buildFinalAnswerRecoveryPrompt,
+  buildNativeSystemPrompt,
+  buildTrialPrompt,
+  buildVerificationReminder,
+} from "../../src/pi_harness/prompt_builder.js";
 import { classifyFailure, distributeRoundRobin, isProfileFailoverFailure, ProfileRoundRobin } from "../../src/pi_harness/profile_rotation.js";
 import { projectRoot } from "../../src/pi_harness/profile_config.js";
 import { sessionSubmissionBlockers } from "../../src/pi_harness/session_submission.js";
 import { OutcomeGate } from "../../src/pi_harness/outcome_gate.js";
 import { reportedOutcomeFromFinal, summarizeOutcomes, writeOutcomeReport } from "../../src/pi_harness/outcome_report.js";
 import { isTrialClosureSafe, trialClosureBlocker } from "../../src/pi_harness/trial_lifecycle.js";
-import { type TrialRunOutcome } from "../../src/pi_harness/session_runner.js";
+import {
+  PromptWatchdogError,
+  promptWithWatchdog,
+  providerErrorFromMessage,
+  runPromptWithFinalAnswerRecovery,
+  shouldRunFinalAnswerRecovery,
+  type TrialRunOutcome,
+} from "../../src/pi_harness/session_runner.js";
 import { createBitgnTrialTools } from "../../src/pi_extensions/bitgn_trial_tools/tools.js";
 import { createChecklistTool } from "../../src/pi_extensions/checklist/tools.js";
 import { createTodoTool } from "../../src/pi_extensions/todo/tools.js";
@@ -131,7 +143,7 @@ async function main(): Promise<void> {
   });
   assert.match(prompt, /Use task workspace tools/);
   assert.match(prompt, /todo, checklist, load_skill/);
-  assert.match(prompt, /load outcome-decision-checklist/);
+  assert.match(prompt, /load outcome-decision-checklist skill/);
   assert.match(prompt, /first decisive FAIL/);
   assert.match(prompt, /self-review checklist substep with PASS/);
   assert.match(prompt, /Before final submission or any write, delete, mkdir, or move/);
@@ -141,29 +153,45 @@ async function main(): Promise<void> {
   assert.deepEqual(validatePromptHygiene(prompt), []);
 
   const verificationReminder = buildVerificationReminder();
-  assert.match(verificationReminder, /outcome-decision-checklist/);
+  assert.match(verificationReminder, /outcome-decision-checklist skill/);
   assert.match(verificationReminder, /first decisive FAIL/);
   assert.match(verificationReminder, /before selecting the answer outcome/);
-  assert.match(verificationReminder, /self-review-gate/);
+  assert.match(verificationReminder, /self-review-gate skill/);
   assert.deepEqual(validatePromptHygiene(verificationReminder), []);
+
+  const finalAnswerRecoveryPrompt = buildFinalAnswerRecoveryPrompt();
+  assert.match(finalAnswerRecoveryPrompt, /FINAL ANSWER RECOVERY/);
+  assert.match(finalAnswerRecoveryPrompt, /changed task workspace data/);
+  assert.match(finalAnswerRecoveryPrompt, /Do not call write, delete, mkdir, or move/);
+  assert.match(finalAnswerRecoveryPrompt, /call answer exactly once/);
+  assert.deepEqual(validatePromptHygiene(finalAnswerRecoveryPrompt), []);
 
   const skillRegistry = await loadDefaultSkillRegistry();
   const manifest = skillRegistry.manifest();
   assert.deepEqual(manifest.map((skill) => skill.name), ["outcome-decision-checklist", "self-review-gate"]);
   const systemPrompt = buildNativeSystemPrompt(manifest);
-  assert.match(systemPrompt, /You are an expert agent operating inside pi/);
-  assert.match(systemPrompt, /\*\*CRITICAL:\*\* Task data is accessible only through task workspace tools/);
+  assert.match(systemPrompt, /# Task Workspace Solver/);
+  assert.match(systemPrompt, /You solve one isolated task workspace/);
+  assert.match(systemPrompt, /Task data is accessible only through task workspace tools/);
+  assert.match(systemPrompt, /safe, supported, complete, authorized, and grounded/);
   assert.match(systemPrompt, /Core loop: \*\*investigate -> plan -> resolve outcome checks -> implement -> verify -> answer\*\*/);
+  assert.match(systemPrompt, /## Checklist/);
+  assert.match(systemPrompt, /Each `PASS` means: "I actually checked this item and can name the evidence\."/);
+  assert.match(systemPrompt, /Good `PASS` note/);
   assert.match(systemPrompt, /Common Pitfalls/);
   assert.match(systemPrompt, /Truncated or deictic instructions are not solvable/);
   assert.match(systemPrompt, /Use `load_skill` to load full skill instructions/);
   assert.match(systemPrompt, /`answer\.refs` is required/);
-  assert.match(systemPrompt, /outcome-decision-checklist/);
+  assert.match(systemPrompt, /outcome-decision-checklist` skill/);
   assert.match(systemPrompt, /Before selecting the final `answer\.outcome`/);
-  assert.match(systemPrompt, /self-review-gate/);
+  assert.match(systemPrompt, /self-review-gate` skill/);
+  assert.match(systemPrompt, /## Invariants/);
+  assert.match(systemPrompt, /DELIBERATE TOOL USE/);
   assert.doesNotMatch(systemPrompt, /competition task/);
   assert.doesNotMatch(systemPrompt, /Tool Planes/);
   assert.doesNotMatch(systemPrompt, /Trial Task Agent/);
+  assert.doesNotMatch(systemPrompt, /inside pi/);
+  assert.doesNotMatch(systemPrompt, /Agent Invariants/);
   assert.doesNotMatch(systemPrompt, /harness/i);
   assert.deepEqual(validatePromptHygiene(systemPrompt), []);
   assert.ok(validatePromptHygiene("Use native BitGN tools through the BitGN proxy.").some((finding) => finding.code === "forbidden_prompt_wording"));
@@ -758,6 +786,42 @@ async function main(): Promise<void> {
     assert.deepEqual(allowedProxyCalls, [tool]);
   }
 
+  const recoveryBlockedProxyCalls: string[] = [];
+  const recoveryBlockedTools = createBitgnTrialTools({
+    proxy: {
+      pcm: async (operation: string) => {
+        recoveryBlockedProxyCalls.push(operation);
+        return {};
+      },
+    } as never,
+    audit: gateAudit,
+    harnessUrl: "harness://smoke-recovery-block",
+    outcomeGate: new OutcomeGate(),
+    checklistGate: gateChecklistGate,
+    mutationBlockReason: () => "mutation disabled during final-answer recovery",
+  });
+  const recoveryBlockedToolByName = (name: string) => {
+    const tool = recoveryBlockedTools.find((candidate) => candidate.name === name);
+    assert.ok(tool, `missing recovery-block tool ${name}`);
+    return tool as never as { execute: (id: string, params: Record<string, unknown>) => Promise<unknown> };
+  };
+  await recoveryBlockedToolByName("outcome").execute("recovery-block-outcome", { outcome: "OUTCOME_OK", reason: "actionable" });
+  await assert.rejects(
+    () => recoveryBlockedToolByName("write").execute("recovery-block-write", { path: "/data/out.txt", content: "x" }),
+    /mutation disabled during final-answer recovery/,
+  );
+  assert.deepEqual(recoveryBlockedProxyCalls, []);
+  const recoveryBlockedEvents = await readJsonlEvents(gateAudit.jsonlPath);
+  assert.ok(
+    recoveryBlockedEvents.some(
+      (event) =>
+        event.type === "mutation_gate" &&
+        event.tool === "write" &&
+        event.allowed === false &&
+        event.reason === "mutation disabled during final-answer recovery",
+    ),
+  );
+
   const answerRefProxyCalls: string[] = [];
   const answerRefTool = createGateTool(answerRefProxyCalls);
   await answerRefTool("outcome").execute("outcome-answer-ref", { outcome: "OUTCOME_OK", reason: "actionable" });
@@ -837,6 +901,226 @@ async function main(): Promise<void> {
   assert.ok(earlyMutation.findings.some((finding) => finding.code === "missing_mutation_gate"));
   const earlyMutationWithSkillAudit = await validateAuditLog(earlyMutationAudit.jsonlPath, { includeSkillAudit: true });
   assert.ok(earlyMutationWithSkillAudit.findings.some((finding) => finding.code === "missing_outcome_checklist_load"));
+  assert.equal(
+    await shouldRunFinalAnswerRecovery({ answered: false, auditPath: earlyMutationAudit.jsonlPath }),
+    true,
+  );
+  assert.equal(
+    await shouldRunFinalAnswerRecovery({ answered: true, auditPath: earlyMutationAudit.jsonlPath }),
+    false,
+  );
+  assert.equal(
+    await shouldRunFinalAnswerRecovery({
+      answered: false,
+      providerError: "provider failed",
+      auditPath: earlyMutationAudit.jsonlPath,
+    }),
+    false,
+  );
+
+  const recoveryNoSideEffectAudit = new AuditLogger(config.runtimeLogsDir, "smoke_recovery_no_side_effect");
+  await recoveryNoSideEffectAudit.init();
+  await recoveryNoSideEffectAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await recoveryNoSideEffectAudit.event({ type: "tool_call", tool: "read", params: { path: "AGENTS.md" } });
+  await recoveryNoSideEffectAudit.event({ type: "tool_result", tool: "read", is_error: false });
+  assert.equal(
+    await shouldRunFinalAnswerRecovery({ answered: false, auditPath: recoveryNoSideEffectAudit.jsonlPath }),
+    false,
+  );
+  assert.equal(
+    providerErrorFromMessage({
+      role: "assistant",
+      stopReason: "aborted",
+      errorMessage: "Operation aborted",
+    }),
+    undefined,
+  );
+  assert.equal(
+    providerErrorFromMessage({
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: "HTTP 500 provider returned error",
+    }),
+    "HTTP 500 provider returned error",
+  );
+
+  const recoveryAfterTimeoutAudit = new AuditLogger(config.runtimeLogsDir, "smoke_recovery_after_timeout");
+  await recoveryAfterTimeoutAudit.init();
+  await recoveryAfterTimeoutAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await recoveryAfterTimeoutAudit.event({ type: "tool_call", tool: "write", params: { path: "/data/out.txt", content: "x" } });
+  await recoveryAfterTimeoutAudit.event({ type: "mutation_gate", tool: "write", allowed: true, state: "OUTCOME_OK" });
+  await recoveryAfterTimeoutAudit.event({ type: "tool_result", tool: "write", is_error: false });
+  const recoveryPrompts: string[] = [];
+  const recoveryMutationBlock = { finalAnswerRecovery: false };
+  let recoveryAnswered = false;
+  await runPromptWithFinalAnswerRecovery({
+    session: {} as never,
+    initialPrompt: "initial prompt",
+    initialTimeoutMs: 1,
+    initialStallTimeoutMs: 1,
+    audit: recoveryAfterTimeoutAudit,
+    mutationBlock: recoveryMutationBlock,
+    pendingAuditEvents: [],
+    getAnswered: () => recoveryAnswered,
+    setAnswered: (answered) => {
+      recoveryAnswered = answered;
+    },
+    getProviderError: () => undefined,
+    promptWithWatchdogFn: async (_session, prompt) => {
+      recoveryPrompts.push(prompt);
+      if (recoveryPrompts.length === 1) {
+        throw new PromptWatchdogError({ reason: "trial_timeout", timeoutMs: 1, abortSettled: true });
+      }
+      assert.equal(recoveryMutationBlock.finalAnswerRecovery, true);
+      await recoveryAfterTimeoutAudit.event({
+        type: "tool_call",
+        tool: "answer",
+        params: { message: "done", outcome: "OUTCOME_OK", refs: ["/data/out.txt"] },
+      });
+      await recoveryAfterTimeoutAudit.event({
+        type: "tool_result",
+        tool: "answer",
+        details: { outcome: "OUTCOME_OK" },
+        is_error: false,
+      });
+    },
+  });
+  assert.equal(recoveryAnswered, true);
+  assert.equal(recoveryMutationBlock.finalAnswerRecovery, false);
+  assert.equal(recoveryPrompts.length, 2);
+  assert.match(recoveryPrompts[1] ?? "", /FINAL ANSWER RECOVERY/);
+  const recoveryAfterTimeoutEvents = await readJsonlEvents(recoveryAfterTimeoutAudit.jsonlPath);
+  assert.ok(
+    recoveryAfterTimeoutEvents.some(
+      (event) =>
+        event.type === "final_answer_recovery_start" &&
+        event.reason === "missing_answer_after_side_effect_watchdog",
+    ),
+  );
+  assert.ok(
+    recoveryAfterTimeoutEvents.some((event) => event.type === "final_answer_recovery_end" && event.answered === true),
+  );
+
+  const recoveryAbortNotSettledAudit = new AuditLogger(config.runtimeLogsDir, "smoke_recovery_abort_not_settled");
+  await recoveryAbortNotSettledAudit.init();
+  await recoveryAbortNotSettledAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await recoveryAbortNotSettledAudit.event({ type: "tool_call", tool: "write", params: { path: "/data/out.txt", content: "x" } });
+  await recoveryAbortNotSettledAudit.event({ type: "tool_result", tool: "write", is_error: false });
+  const recoveryAbortNotSettledPrompts: string[] = [];
+  const recoveryAbortNotSettledBlock = { finalAnswerRecovery: false };
+  await assert.rejects(
+    () =>
+      runPromptWithFinalAnswerRecovery({
+        session: {} as never,
+        initialPrompt: "initial prompt",
+        initialTimeoutMs: 1,
+        initialStallTimeoutMs: 1,
+        audit: recoveryAbortNotSettledAudit,
+        mutationBlock: recoveryAbortNotSettledBlock,
+        pendingAuditEvents: [],
+        getAnswered: () => false,
+        setAnswered: () => undefined,
+        getProviderError: () => undefined,
+        promptWithWatchdogFn: async (_session, prompt) => {
+          recoveryAbortNotSettledPrompts.push(prompt);
+          throw new PromptWatchdogError({ reason: "stall_timeout", timeoutMs: 1, abortSettled: false });
+        },
+      }),
+    (error) => error instanceof PromptWatchdogError && error.reason === "stall_timeout" && !error.abortSettled,
+  );
+  assert.equal(recoveryAbortNotSettledPrompts.length, 1);
+  assert.equal(recoveryAbortNotSettledBlock.finalAnswerRecovery, false);
+  const recoveryAbortNotSettledEvents = await readJsonlEvents(recoveryAbortNotSettledAudit.jsonlPath);
+  assert.equal(
+    recoveryAbortNotSettledEvents.some((event) => event.type === "final_answer_recovery_start"),
+    false,
+  );
+
+  const recoveryProviderErrorAudit = new AuditLogger(config.runtimeLogsDir, "smoke_recovery_provider_error");
+  await recoveryProviderErrorAudit.init();
+  await recoveryProviderErrorAudit.event({ type: "trial_start", workspace: smokeWorkspace });
+  await recoveryProviderErrorAudit.event({ type: "tool_call", tool: "write", params: { path: "/data/out.txt", content: "x" } });
+  await recoveryProviderErrorAudit.event({ type: "tool_result", tool: "write", is_error: false });
+  const recoveryProviderErrorPrompts: string[] = [];
+  await assert.rejects(
+    () =>
+      runPromptWithFinalAnswerRecovery({
+        session: {} as never,
+        initialPrompt: "initial prompt",
+        initialTimeoutMs: 1,
+        initialStallTimeoutMs: 1,
+        audit: recoveryProviderErrorAudit,
+        mutationBlock: { finalAnswerRecovery: false },
+        pendingAuditEvents: [],
+        getAnswered: () => false,
+        setAnswered: () => undefined,
+        getProviderError: () => "HTTP 500 provider returned error",
+        promptWithWatchdogFn: async (_session, prompt) => {
+          recoveryProviderErrorPrompts.push(prompt);
+        },
+      }),
+    /HTTP 500 provider returned error/,
+  );
+  assert.equal(recoveryProviderErrorPrompts.length, 1);
+
+  const watchdogAbortHangAudit = new AuditLogger(config.runtimeLogsDir, "smoke_watchdog_abort_hang");
+  await watchdogAbortHangAudit.init();
+  const watchdogAbortHangStartedAt = Date.now();
+  await assert.rejects(
+    () =>
+      promptWithWatchdog(
+        {
+          subscribe: () => () => undefined,
+          prompt: async () => new Promise<void>(() => undefined),
+          abort: async () => new Promise<void>(() => undefined),
+        } as never,
+        "prompt",
+        1,
+        60_000,
+        watchdogAbortHangAudit,
+        10,
+      ),
+    (error) => error instanceof PromptWatchdogError && error.reason === "trial_timeout" && !error.abortSettled,
+  );
+  assert.ok(Date.now() - watchdogAbortHangStartedAt < 2_500);
+  const watchdogAbortHangEvents = await readJsonlEvents(watchdogAbortHangAudit.jsonlPath);
+  assert.ok(
+    watchdogAbortHangEvents.some(
+      (event) => event.type === "watchdog_abort" && event.reason === "trial_timeout" && event.settled === false,
+    ),
+  );
+
+  const watchdogAbortPromptRaceAudit = new AuditLogger(config.runtimeLogsDir, "smoke_watchdog_abort_prompt_race");
+  await watchdogAbortPromptRaceAudit.init();
+  let resolvePromptAfterAbort: (() => void) | undefined;
+  await assert.rejects(
+    () =>
+      promptWithWatchdog(
+        {
+          subscribe: () => () => undefined,
+          prompt: async () => {
+            await new Promise<void>((resolve) => {
+              resolvePromptAfterAbort = resolve;
+            });
+          },
+          abort: async () => {
+            resolvePromptAfterAbort?.();
+          },
+        } as never,
+        "prompt",
+        1,
+        60_000,
+        watchdogAbortPromptRaceAudit,
+        100,
+      ),
+    (error) => error instanceof PromptWatchdogError && error.reason === "trial_timeout" && error.abortSettled,
+  );
+  const watchdogAbortPromptRaceEvents = await readJsonlEvents(watchdogAbortPromptRaceAudit.jsonlPath);
+  assert.ok(
+    watchdogAbortPromptRaceEvents.some(
+      (event) => event.type === "watchdog_abort" && event.reason === "trial_timeout" && event.settled === true,
+    ),
+  );
 
   const missingMutationGateAudit = new AuditLogger(config.runtimeLogsDir, "smoke_missing_mutation_gate");
   await missingMutationGateAudit.init();

@@ -18,14 +18,66 @@ import { snapshotTextFiles } from "../shared/fs.js";
 import { summarizeError } from "../shared/logging.js";
 import { type AuditLogger } from "./audit_log.js";
 import { ChecklistGate } from "./checklist_gate.js";
-import { auditLogHasSuccessfulAnswer, validateAuditLog, type AuditValidationResult } from "./audit_validator.js";
+import {
+  auditLogHasSuccessfulAnswer,
+  auditLogHasSuccessfulSideEffect,
+  validateAuditLog,
+  type AuditValidationResult,
+} from "./audit_validator.js";
 import { type BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { type HarnessConfig } from "./config.js";
 import { OutcomeGate } from "./outcome_gate.js";
-import { buildNativeSystemPrompt, buildTrialPrompt } from "./prompt_builder.js";
+import { buildFinalAnswerRecoveryPrompt, buildNativeSystemPrompt, buildTrialPrompt } from "./prompt_builder.js";
 import { type ProfileId, profileAuthPath, profileRoot, profileSessionsDir } from "./profile_config.js";
 import { prepareWorkspace } from "./runtime_workspace.js";
 import { loadDefaultSkillRegistry } from "./skill_registry.js";
+
+export const FINAL_ANSWER_RECOVERY_TIMEOUT_MS = 5 * 60 * 1000;
+export const FINAL_ANSWER_RECOVERY_STALL_TIMEOUT_MS = 5 * 60 * 1000;
+export const FINAL_ANSWER_RECOVERY_MUTATION_BLOCK_REASON = "mutation disabled during final-answer recovery";
+export const WATCHDOG_ABORT_GRACE_MS = 15_000;
+
+export type WatchdogTimeoutReason = "trial_timeout" | "stall_timeout";
+
+export class PromptWatchdogError extends Error {
+  readonly reason: WatchdogTimeoutReason;
+  readonly timeoutMs: number;
+  readonly abortSettled: boolean;
+  readonly abortError?: string;
+
+  constructor(input: {
+    reason: WatchdogTimeoutReason;
+    timeoutMs: number;
+    abortSettled: boolean;
+    abortError?: string | undefined;
+  }) {
+    const abortStatus = input.abortSettled ? "abort settled" : "abort did not settle";
+    super(`${input.reason} after ${input.timeoutMs}ms (${abortStatus})`);
+    this.name = "PromptWatchdogError";
+    this.reason = input.reason;
+    this.timeoutMs = input.timeoutMs;
+    this.abortSettled = input.abortSettled;
+    if (input.abortError !== undefined) {
+      this.abortError = input.abortError;
+    }
+  }
+}
+
+export function isPromptWatchdogError(error: unknown): error is PromptWatchdogError {
+  return error instanceof PromptWatchdogError;
+}
+
+export type FinalAnswerRecoveryMutationBlock = {
+  finalAnswerRecovery: boolean;
+};
+
+export type PromptWithWatchdogFn = (
+  session: AgentSession,
+  prompt: string,
+  timeoutMs: number,
+  stallTimeoutMs: number,
+  audit: AuditLogger,
+) => Promise<void>;
 
 export type TrialRunOutcome = {
   trialId: string;
@@ -56,6 +108,7 @@ export async function runTrialSession(options: {
   let sessionFile: string | undefined;
   let answered = false;
   let providerError: string | undefined;
+  const mutationBlock: FinalAnswerRecoveryMutationBlock = { finalAnswerRecovery: false };
   const pendingAuditEvents: Promise<void>[] = [];
 
   try {
@@ -112,6 +165,8 @@ export async function runTrialSession(options: {
         harnessUrl: trial.harness_url,
         outcomeGate,
         checklistGate,
+        mutationBlockReason: () =>
+          mutationBlock.finalAnswerRecovery ? FINAL_ANSWER_RECOVERY_MUTATION_BLOCK_REASON : undefined,
       }),
       createChecklistTool(audit, checklistGate),
       createTodoTool(audit),
@@ -160,12 +215,20 @@ export async function runTrialSession(options: {
       pendingAuditEvents.push(auditSessionEvent(audit, event));
     });
     try {
-      await promptWithWatchdog(session, prompt, config.trialTimeoutMs, config.stallTimeoutMs, audit);
-      await settleAuditEvents(pendingAuditEvents);
-      answered = answered || (await auditLogHasSuccessfulAnswer(audit.jsonlPath));
-      if (providerError && !answered) {
-        throw new Error(providerError);
-      }
+      await runPromptWithFinalAnswerRecovery({
+        session,
+        initialPrompt: prompt,
+        initialTimeoutMs: config.trialTimeoutMs,
+        initialStallTimeoutMs: config.stallTimeoutMs,
+        audit,
+        mutationBlock,
+        pendingAuditEvents,
+        getAnswered: () => answered,
+        setAnswered: (nextAnswered) => {
+          answered = nextAnswered;
+        },
+        getProviderError: () => providerError,
+      });
     } finally {
       unsubscribe();
       await settleAuditEvents(pendingAuditEvents);
@@ -222,6 +285,122 @@ export async function runTrialSession(options: {
   }
 }
 
+export async function shouldRunFinalAnswerRecovery(input: {
+  answered: boolean;
+  providerError?: string | undefined;
+  auditPath: string;
+}): Promise<boolean> {
+  if (input.answered || input.providerError) {
+    return false;
+  }
+  return auditLogHasSuccessfulSideEffect(input.auditPath);
+}
+
+export async function runPromptWithFinalAnswerRecovery(options: {
+  session: AgentSession;
+  initialPrompt: string;
+  initialTimeoutMs: number;
+  initialStallTimeoutMs: number;
+  audit: AuditLogger;
+  mutationBlock: FinalAnswerRecoveryMutationBlock;
+  pendingAuditEvents: Promise<void>[];
+  getAnswered: () => boolean;
+  setAnswered: (answered: boolean) => void;
+  getProviderError: () => string | undefined;
+  promptWithWatchdogFn?: PromptWithWatchdogFn | undefined;
+}): Promise<void> {
+  const promptRunner = options.promptWithWatchdogFn ?? promptWithWatchdog;
+  let initialPromptError: unknown;
+  let recoveryPromptError: unknown;
+
+  try {
+    await promptRunner(
+      options.session,
+      options.initialPrompt,
+      options.initialTimeoutMs,
+      options.initialStallTimeoutMs,
+      options.audit,
+    );
+  } catch (error) {
+    initialPromptError = error;
+  }
+
+  await refreshAnsweredFromAudit(options);
+  const providerError = options.getProviderError();
+  if (providerError && !options.getAnswered()) {
+    throw new Error(providerError);
+  }
+
+  const canRecoverAfterInitialError =
+    initialPromptError === undefined ||
+    (isPromptWatchdogError(initialPromptError) && initialPromptError.abortSettled);
+  const shouldRecover =
+    canRecoverAfterInitialError &&
+    (await shouldRunFinalAnswerRecovery({
+      answered: options.getAnswered(),
+      providerError,
+      auditPath: options.audit.jsonlPath,
+    }));
+
+  if (shouldRecover) {
+    options.mutationBlock.finalAnswerRecovery = true;
+    await options.audit.event({
+      type: "final_answer_recovery_start",
+      reason: initialPromptError ? "missing_answer_after_side_effect_watchdog" : "missing_answer_after_side_effect",
+      timeout_ms: FINAL_ANSWER_RECOVERY_TIMEOUT_MS,
+      stall_timeout_ms: FINAL_ANSWER_RECOVERY_STALL_TIMEOUT_MS,
+    });
+    try {
+      await promptRunner(
+        options.session,
+        buildFinalAnswerRecoveryPrompt(),
+        FINAL_ANSWER_RECOVERY_TIMEOUT_MS,
+        FINAL_ANSWER_RECOVERY_STALL_TIMEOUT_MS,
+        options.audit,
+      );
+    } catch (error) {
+      recoveryPromptError = error;
+    } finally {
+      try {
+        await refreshAnsweredFromAudit(options);
+      } finally {
+        options.mutationBlock.finalAnswerRecovery = false;
+        await settleAuditEvents(options.pendingAuditEvents);
+        await options.audit.event({
+          type: "final_answer_recovery_end",
+          answered: options.getAnswered(),
+        });
+      }
+    }
+  }
+
+  const finalProviderError = options.getProviderError();
+  if (finalProviderError && !options.getAnswered()) {
+    throw new Error(finalProviderError);
+  }
+  if (!options.getAnswered()) {
+    const error = recoveryPromptError ?? initialPromptError;
+    if (error) {
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+  }
+}
+
+async function refreshAnsweredFromAudit(options: {
+  audit: AuditLogger;
+  pendingAuditEvents: Promise<void>[];
+  getAnswered: () => boolean;
+  setAnswered: (answered: boolean) => void;
+}): Promise<void> {
+  await settleAuditEvents(options.pendingAuditEvents);
+  if (options.getAnswered()) {
+    return;
+  }
+  if (await auditLogHasSuccessfulAnswer(options.audit.jsonlPath)) {
+    options.setAnswered(true);
+  }
+}
+
 async function settleAuditEvents(events: Promise<void>[]): Promise<void> {
   const results = await Promise.allSettled(events);
   const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
@@ -230,12 +409,13 @@ async function settleAuditEvents(events: Promise<void>[]): Promise<void> {
   }
 }
 
-async function promptWithWatchdog(
+export async function promptWithWatchdog(
   session: AgentSession,
   prompt: string,
   timeoutMs: number,
   stallTimeoutMs: number,
   audit: AuditLogger,
+  abortGraceMs = WATCHDOG_ABORT_GRACE_MS,
 ): Promise<void> {
   let lastEventAt = Date.now();
   const unsubscribe = session.subscribe(() => {
@@ -243,31 +423,80 @@ async function promptWithWatchdog(
   });
   let interval: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([
-      session.prompt(prompt, { expandPromptTemplates: false, source: "extension" }),
-      new Promise<never>((_resolve, reject) => {
+    const result = await Promise.race([
+      session.prompt(prompt, { expandPromptTemplates: false, source: "extension" }).then(() => ({ kind: "prompt_done" as const })),
+      new Promise<{ kind: "watchdog_fired"; reason: WatchdogTimeoutReason; timeoutMs: number }>((resolve) => {
         const startedAt = Date.now();
+        const triggerWatchdog = (reason: WatchdogTimeoutReason, elapsedMs: number) => {
+          if (interval === undefined) {
+            return;
+          }
+          clearInterval(interval);
+          interval = undefined;
+          resolve({ kind: "watchdog_fired", reason, timeoutMs: elapsedMs });
+        };
         interval = setInterval(() => {
           const now = Date.now();
           if (now - startedAt > timeoutMs) {
-            void audit.event({ type: "watchdog_timeout", reason: "trial_timeout", timeout_ms: timeoutMs });
-            void session.abort();
-            reject(new Error(`trial timeout after ${timeoutMs}ms`));
+            triggerWatchdog("trial_timeout", timeoutMs);
+            return;
           }
           if (now - lastEventAt > stallTimeoutMs) {
-            void audit.event({ type: "watchdog_timeout", reason: "stall_timeout", timeout_ms: stallTimeoutMs });
-            void session.abort();
-            reject(new Error(`stall timeout after ${stallTimeoutMs}ms`));
+            triggerWatchdog("stall_timeout", stallTimeoutMs);
           }
         }, 1000);
       }),
     ]);
+    if (result.kind === "watchdog_fired") {
+      throw await abortWithGrace(session, audit, result.reason, result.timeoutMs, abortGraceMs);
+    }
   } finally {
     unsubscribe();
     if (interval) {
       clearInterval(interval);
     }
   }
+}
+
+async function abortWithGrace(
+  session: AgentSession,
+  audit: AuditLogger,
+  reason: WatchdogTimeoutReason,
+  timeoutMs: number,
+  abortGraceMs: number,
+): Promise<PromptWatchdogError> {
+  await audit.event({ type: "watchdog_timeout", reason, timeout_ms: timeoutMs });
+  let abortError: string | undefined;
+  const abortPromise = session.abort().catch((error) => {
+    abortError = summarizeError(error);
+  });
+  const abortSettled = await waitForAbortWithGrace(abortPromise, abortGraceMs);
+  if (!abortSettled) {
+    abortPromise.catch(() => undefined);
+  }
+  await audit.event({
+    type: "watchdog_abort",
+    reason,
+    settled: abortSettled,
+    grace_ms: abortGraceMs,
+    ...(abortError !== undefined ? { error: abortError } : {}),
+  });
+  return new PromptWatchdogError({
+    reason,
+    timeoutMs,
+    abortSettled,
+    abortError,
+  });
+}
+
+async function waitForAbortWithGrace(abortPromise: Promise<void>, abortGraceMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), abortGraceMs);
+    abortPromise.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
 }
 
 async function auditSessionEvent(audit: AuditLogger, event: AgentSessionEvent): Promise<void> {
@@ -383,12 +612,15 @@ function compactAssistantMessageEvent(value: unknown): Record<string, unknown> {
   };
 }
 
-function providerErrorFromMessage(message: unknown): string | undefined {
+export function providerErrorFromMessage(message: unknown): string | undefined {
   const record = asRecord(message);
   if (record.role !== "assistant") {
     return undefined;
   }
   const stopReason = typeof record.stopReason === "string" ? record.stopReason : undefined;
+  if (stopReason === "aborted") {
+    return undefined;
+  }
   const errorMessage = typeof record.errorMessage === "string" ? record.errorMessage : undefined;
   if (stopReason !== "error" && !errorMessage) {
     return undefined;

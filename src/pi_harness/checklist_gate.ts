@@ -142,7 +142,7 @@ const DEFAULT_CHECKLIST: ChecklistDefinition[] = [
   },
   {
     id: "outcome-checklist-skill",
-    text: "Load outcome-decision-checklist before outcome selection or mutation permission.",
+    text: "Load outcome-decision-checklist skill before outcome selection or mutation permission.",
   },
   {
     id: "outcome-sender-authority",
@@ -194,7 +194,7 @@ const DEFAULT_CHECKLIST: ChecklistDefinition[] = [
   },
   {
     id: "self-review-skill",
-    text: "Load self-review-gate before final answer review.",
+    text: "Load self-review-gate skill before final answer review.",
   },
   {
     id: "self-review-task-instruction",

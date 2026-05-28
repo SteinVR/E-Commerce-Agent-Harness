@@ -44,9 +44,11 @@ export function createChecklistTool(audit: AuditLogger, gate: ChecklistGate): To
     promptSnippet: "checklist: inspect or advance the required checkpoint list.",
     promptGuidelines: [
       "Use checklist for required ordered checkpoints.",
+      "Call checklist with action=status when you are unsure which checkpoint is required next.",
       "Use todo for the soft working plan; do not treat todo as checklist completion.",
       "Complete checkpoints only when the required evidence exists or the checkpoint explicitly allows a note.",
       "For reasoning checkpoints, pass verdict=PASS or verdict=FAIL with a concise note.",
+      "A PASS note should name the fact, source file, rule, or check that supports the verdict.",
     ],
     parameters: checklistParametersSchema,
     async execute(_toolCallId, params) {
@@ -131,7 +133,7 @@ function normalizeChecklistParams(params: Record<string, unknown>): ChecklistToo
 function rejectUnexpectedTopLevelKeys(params: Record<string, unknown>): void {
   const unexpected = Object.keys(params).filter((key) => !ALLOWED_TOP_LEVEL_KEYS.has(key));
   if (unexpected.length > 0) {
-    throw new Error(`checklist accepts only action, id, and note; unexpected keys: ${unexpected.join(", ")}`);
+    throw new Error(`checklist accepts only action, id, note, and verdict; unexpected keys: ${unexpected.join(", ")}`);
   }
 }
 
