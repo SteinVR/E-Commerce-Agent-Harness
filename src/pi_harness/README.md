@@ -44,19 +44,19 @@ cli.ts
 
 Profiles are stored under `.pi/profiles/pi-1` through `.pi/profiles/pi-5`.
 Each profile has its own `PI_CODING_AGENT_DIR`, `settings.json`, `sessions/`, and ignored `auth.json`.
-The active harness default is `pi-2` only. `pi-3` is retired and must not be part of normal runs.
+The active harness default order is `pi-3`, `pi-2`, `pi-1`. `pi-3` is the primary profile; `pi-2` and then `pi-1` are standby failover profiles.
 
 Useful commands:
 
 ```bash
 npm run benchmark
-npm run playground -- --task-id t01 --profile pi-2
-npm run playground-suite -- --run-name dev-keyless-sweep-pi2
-npm run playground-suite -- --run-name dev-keyless-sweep-pi2 --parallel 2
-npm run playground-suite -- --run-name dev-keyless-sweep-pi2 --parallel 1 --require-healthy-profiles --health-since-minutes 240
-npm run session -- --run-name dev-pi2
-npm run session -- --run-name dev-pi2 --parallel 2
-npm run session -- --run-name dev-pi2 --parallel 1 --require-healthy-profiles --health-since-minutes 240
+npm run playground -- --task-id t01 --profile pi-3
+npm run playground-suite -- --run-name dev-keyless-sweep-pi3
+npm run playground-suite -- --run-name dev-keyless-sweep-pi3 --parallel 2
+npm run playground-suite -- --run-name dev-keyless-sweep-pi3 --parallel 1 --require-healthy-profiles --health-since-minutes 240
+npm run session -- --run-name dev-pi3
+npm run session -- --run-name dev-pi3 --parallel 2
+npm run session -- --run-name dev-pi3 --parallel 1 --require-healthy-profiles --health-since-minutes 240
 npm run submit -- --run-id <run_id>
 npm run profile-health -- --since-minutes 1440
 npm run profile-health -- --since-minutes 240 --fail-on-unhealthy

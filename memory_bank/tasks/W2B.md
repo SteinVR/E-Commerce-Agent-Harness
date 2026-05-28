@@ -8,7 +8,8 @@
 - Session retries use another available profile for redispatchable failures while respecting the fixed run trial contract.
 - Missing native `answer` with audit failure is treated as retryable when no answer was submitted.
 - Assistant provider errors surfaced in `message_end` are converted into trial errors so auth/quota failures exhaust or rotate profiles.
-- `2026-05-19` policy update: with `pi-3` retired, redispatch can still retry eligible failures but has no second default profile to fail over to.
+- `2026-05-19` policy update, superseded on `2026-05-27`: with `pi-3` retired, redispatch could still retry eligible failures but had no second default profile to fail over to.
+- `2026-05-27` policy update: default failover order is now primary `pi-3`, then standby `pi-2`, then standby `pi-1`.
 - Review fix: accepted answers are now detected only from successful `answer` tool results/execution-end events, not from answer tool start/call.
 - Review fix: official session submission is blocked when outcomes are missing, redispatchable errors remain, answers are missing, or audit validation fails.
 

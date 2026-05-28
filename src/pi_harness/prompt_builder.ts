@@ -19,12 +19,13 @@ ${input.instruction}
 Use task workspace tools for task data.
 Use support tools only for planning and verification: todo, checklist, load_skill.
 
-Before any write, delete, mkdir, or move: load outcome-decision-checklist, complete each required checklist substep with PASS or the first decisive FAIL, then call outcome.
-Before final submission: load self-review-gate, complete every self-review checklist substep with PASS, then call answer with message, outcome, and explicit refs.`;
+Before final submission or any write, delete, mkdir, or move: load outcome-decision-checklist and complete each required checklist substep with PASS or the first decisive FAIL.
+If any write, delete, mkdir, or move is needed, call outcome after the outcome checklist and wait for OUTCOME_OK before mutating.
+Before final submission: select the answer outcome from the completed outcome checklist, load self-review-gate, complete every self-review checklist substep with PASS, then call answer with message, outcome, and explicit refs.`;
 }
 
 export function buildVerificationReminder(): string {
-  return "Load self-review-gate and complete every self-review checklist substep with PASS before final answer submission.";
+  return "Load outcome-decision-checklist and complete each required outcome checklist substep with PASS or the first decisive FAIL before selecting the answer outcome; then load self-review-gate and complete every self-review checklist substep with PASS before final answer submission.";
 }
 
 export function buildNativeSystemPrompt(skills: HarnessSkillManifestEntry[] = []): string {
@@ -51,8 +52,8 @@ Core loop: **investigate -> plan -> resolve outcome checks -> implement -> verif
 
 1. **Investigate:** Read rules first, then inspect task data selectively.
 2. **Plan:** Use \`todo\` for the soft ordered plan. Use \`checklist\` for required checkpoints. Neither is task evidence or refs.
-3. **Resolve outcome before acting:** Before any \`write\`, \`delete\`, \`mkdir\`, or \`move\`, load \`outcome-decision-checklist\`, complete its checklist substeps, then call \`outcome\`.
-4. **Implement:** Only after \`OUTCOME_OK\`. Touch only files explicitly required by the task and workspace rules.
+3. **Resolve outcome checks:** Before selecting the final \`answer.outcome\`, load \`outcome-decision-checklist\` and complete its checklist substeps.
+4. **Implement:** If any \`write\`, \`delete\`, \`mkdir\`, or \`move\` is required, call \`outcome\` after the outcome checklist and mutate only after \`OUTCOME_OK\`. Touch only files explicitly required by the task and workspace rules.
 5. **Verify:** Load \`self-review-gate\`, complete every self-review checklist substep with \`PASS\`, then call \`answer\` exactly once.
 
 ## Skills

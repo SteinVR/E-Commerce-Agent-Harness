@@ -6,7 +6,7 @@ import { writeJson } from "../../src/shared/fs.js";
 import { AuditLogger, redact } from "../../src/pi_harness/audit_log.js";
 import { auditLogHasSuccessfulSideEffect, validateAuditLog, validatePromptHygiene } from "../../src/pi_harness/audit_validator.js";
 import { BASELINE_TRIAL_TIMEOUT_MS, harnessConfigFromEnv, parseProfileList } from "../../src/pi_harness/config.js";
-import { buildNativeSystemPrompt, buildTrialPrompt } from "../../src/pi_harness/prompt_builder.js";
+import { buildNativeSystemPrompt, buildTrialPrompt, buildVerificationReminder } from "../../src/pi_harness/prompt_builder.js";
 import { classifyFailure, distributeRoundRobin, isProfileFailoverFailure, ProfileRoundRobin } from "../../src/pi_harness/profile_rotation.js";
 import { projectRoot } from "../../src/pi_harness/profile_config.js";
 import { sessionSubmissionBlockers } from "../../src/pi_harness/session_submission.js";
@@ -31,7 +31,7 @@ import {
 
 async function main(): Promise<void> {
   assert.deepEqual(parseProfileList("pi-1,pi-2", ["pi-1"]), ["pi-1", "pi-2"]);
-  assert.deepEqual(harnessConfigFromEnv({}).profiles, ["pi-2"]);
+  assert.deepEqual(harnessConfigFromEnv({}).profiles, ["pi-3", "pi-2", "pi-1"]);
   const config = harnessConfigFromEnv({});
 
   const rr = new ProfileRoundRobin(["pi-1", "pi-2"]);
@@ -134,9 +134,18 @@ async function main(): Promise<void> {
   assert.match(prompt, /load outcome-decision-checklist/);
   assert.match(prompt, /first decisive FAIL/);
   assert.match(prompt, /self-review checklist substep with PASS/);
-  assert.match(prompt, /Before any write, delete, mkdir, or move/);
+  assert.match(prompt, /Before final submission or any write, delete, mkdir, or move/);
+  assert.match(prompt, /select the answer outcome from the completed outcome checklist/);
+  assert.match(prompt, /call outcome after the outcome checklist and wait for OUTCOME_OK before mutating/);
   assert.doesNotMatch(prompt, /bitgn\s+(cat|grep|write|answer)/);
   assert.deepEqual(validatePromptHygiene(prompt), []);
+
+  const verificationReminder = buildVerificationReminder();
+  assert.match(verificationReminder, /outcome-decision-checklist/);
+  assert.match(verificationReminder, /first decisive FAIL/);
+  assert.match(verificationReminder, /before selecting the answer outcome/);
+  assert.match(verificationReminder, /self-review-gate/);
+  assert.deepEqual(validatePromptHygiene(verificationReminder), []);
 
   const skillRegistry = await loadDefaultSkillRegistry();
   const manifest = skillRegistry.manifest();
@@ -150,6 +159,7 @@ async function main(): Promise<void> {
   assert.match(systemPrompt, /Use `load_skill` to load full skill instructions/);
   assert.match(systemPrompt, /`answer\.refs` is required/);
   assert.match(systemPrompt, /outcome-decision-checklist/);
+  assert.match(systemPrompt, /Before selecting the final `answer\.outcome`/);
   assert.match(systemPrompt, /self-review-gate/);
   assert.doesNotMatch(systemPrompt, /competition task/);
   assert.doesNotMatch(systemPrompt, /Tool Planes/);

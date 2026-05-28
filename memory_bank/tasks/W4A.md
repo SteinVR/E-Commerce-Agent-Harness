@@ -6,7 +6,8 @@
 - Full `bitgn/pac1-dev` session requires `BITGN_API_KEY`.
 - Current environment has no `BITGN_API_KEY`, so session mode cannot start a real run.
 - Keyless playground proofs exist from earlier `pi-2`/`pi-3` runs, but they do not satisfy the official 43-task dev run requirement.
-- Added `playground-suite` as a keyless fallback sweep path for all 43 dev tasks; active runs now use `pi-2` only with `--parallel 1`.
+- Added `playground-suite` as a keyless fallback sweep path for all 43 dev tasks; active runs used `pi-2` only with `--parallel 1` until the `2026-05-27` profile policy update.
+- `2026-05-27` policy update: active runs now use `pi-3` primary, then `pi-2`, then `pi-1` as standby failover profiles.
 - Attempted full keyless sweep, then stopped it after audit revealed profile execution blockers that would invalidate the score sample.
 
 ## Verification Log
@@ -22,7 +23,8 @@
 - Older `npm run profile-health -- --since-minutes 1440` evidence summarizes those blockers as `pi-2 quota` and `pi-3 auth`; the `pi-2` quota reset was `2026-05-18 23:02:22 CEST`.
 - `--require-healthy-profiles` preflight prevents `session`/`playground-suite` from spending trials while recent health is bad; short-window health currently has no fresh audit evidence until the next playground/session run.
 - `2026-05-19` direct minimal Pi live checks: `pi-3` failed with `Your authentication token has been invalidated. Please try signing in again.`; `pi-2` returned `OK`.
-- `2026-05-19` user confirmed `pi-3` will not be restored. Harness defaults, docs, and current run policy now use only `pi-2`.
+- `2026-05-19` user confirmed `pi-3` would not be restored. Harness defaults, docs, and run policy used only `pi-2` until this was superseded on `2026-05-27`.
+- `2026-05-27` user changed active harness profile order to `pi-3`, `pi-2`, `pi-1`.
 
 ## Outcome
 
@@ -30,4 +32,4 @@ Blocked for official completion. W4A-W4D remain incomplete until a BitGN API key
 
 ## Self-Review
 
-Checked that the missing API key is not silently bypassed, that no score claim is recorded without evidence, that playground-only evidence remains labeled as non-substitute proof, and that current active runs no longer depend on `pi-3`.
+Checked that the missing API key is not silently bypassed, that no score claim is recorded without evidence, that playground-only evidence remains labeled as non-substitute proof, and that current active profile order is documented separately from older playground evidence.

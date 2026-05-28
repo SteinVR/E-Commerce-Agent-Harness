@@ -23,7 +23,8 @@
 - Older `npm run profile-health -- --since-minutes 240` evidence reported live profile blockers from then-recent artifacts.
 - Older `npm run playground-suite -- --run-name preflight-block-check --parallel 2 --require-healthy-profiles --health-since-minutes 240 t02` failed before starting a trial with `pi-2=quota, pi-3=auth`.
 - Older `npm run profile-health -- --since-minutes 240 --fail-on-unhealthy` printed health rows and exited nonzero for the same blockers.
-- `2026-05-19` policy update: `pi-3` is retired, so active profile-health/preflight rows are based on configured profile `pi-2` only.
+- `2026-05-19` policy update, superseded on `2026-05-27`: `pi-3` was retired, so active profile-health/preflight rows were based on configured profile `pi-2` only.
+- `2026-05-27` policy update: active profile-health/preflight rows now use configured default order `pi-3`, `pi-2`, `pi-1`.
 
 ## Outcome
 

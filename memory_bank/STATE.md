@@ -23,7 +23,8 @@
 | 2026-05-18 | Pi OAuth setup completed for `pi-1`, `pi-2`, and `pi-3`; `pi-4` and `pi-5` remain unauthenticated. Auth phase is verified for all five profiles. | Medium | Expected |
 | 2026-05-18 | Stored profile status is not sufficient live-auth proof: `pi-2` returned usage-limit/quota errors and `pi-3` returned invalidated OAuth token errors. | High | Partially resolved |
 | 2026-05-19 | Direct minimal Pi live check confirms `pi-2` responds successfully and `pi-3` fails with invalidated OAuth token. | High | Retired |
-| 2026-05-19 | User confirmed `pi-3` will not be restored; active harness defaults and docs now use `pi-2` only. | High | Accepted |
+| 2026-05-19 | User confirmed `pi-3` would not be restored; active harness defaults and docs used `pi-2` only. | High | Superseded |
+| 2026-05-27 | User changed active harness profile order to primary `pi-3`, standby `pi-2`, then standby `pi-1`. | High | Implemented |
 | 2026-05-20 | Runtime architecture principles fixed: separate task/harness planes, harness-owned lazy skills, hook-enforced procedural gates, and no agent-visible facade/proxy layer. | High | Accepted |
 | 2026-05-22 | Native Environment concept accepted: the solver should see a task workspace, while BitGN transport/proxy/remote-local details stay in the harness plane. | High | Implemented for W3A prompt layer |
 | 2026-05-22 | Parallelism concept changed: session concurrency is independent of profile count; default `5` sessions on the primary healthy profile, with standby profiles for recoverable profile/infrastructure failover. | High | Implemented |
@@ -51,9 +52,9 @@ Kickoff decisions:
 - Dependency installation is approved.
 - Pi Coding Agent `0.75.1` is installed locally through npm.
 - Five project-local Pi profiles exist at `.pi/profiles/pi-1` through `.pi/profiles/pi-5`; each uses an ignored `auth.json`.
-- `pi-1`, `pi-2`, and `pi-3` have stored OpenAI Codex OAuth credentials, but only `pi-2` is active.
+- `pi-1`, `pi-2`, and `pi-3` have stored OpenAI Codex OAuth credentials. Active default order is `pi-3`, `pi-2`, `pi-1`.
 - `npm run profiles:auth-phase -- pi-N` reaches the OpenAI Codex OAuth URL for all five profiles.
-- Native Pi harness now has Python BitGN proxy, native PCM tools, todo, runtime template, session runner, `playground-suite`, single active profile `pi-2`, watchdog/retry, and audit validation.
+- Native Pi harness now has Python BitGN proxy, native PCM tools, todo, runtime template, session runner, `playground-suite`, active profile order `pi-3`, `pi-2`, `pi-1`, watchdog/retry, and audit validation.
 - Live playground smoke: `t01` through `pi-2`, trial `vm2-Lx924L4tGPCJPvYgMz5eZhLUnDE`, score `1.0`, audit at `logs/runtime/2026-05-18T16-17-51-188Z_playground_t01_pi-2_12664813/audit.jsonl`.
 - Live post-isolation playground smoke: `t02` through `pi-3`, trial `vm2-Lx94GUEyiGvLpBwKc4W9KPqSuxL`, score `1.0`, audit at `logs/runtime/2026-05-18T16-34-40-960Z_playground_attempt1_t02_pi-3_1131b1a3/audit.jsonl`.
 - Pi runtime AGENTS context is filtered to the per-trial workspace; audit validation flags parent-project AGENTS or skill context leaks.
@@ -62,7 +63,7 @@ Kickoff decisions:
 - Provider-error surfacing is validated: `suite-provider-error-surfaced` records `pi-2` quota and `pi-3` auth failures as audit/provider errors instead of silent no-answer results.
 - Older `npm run profile-health -- --since-minutes 1440` evidence reports `pi-2` as `quota`, `pi-3` as `auth`; the `pi-2` quota reset was `2026-05-18 23:02:22 CEST`.
 - Direct live profile check on `2026-05-19`: `pi-2` returned `OK`; `pi-3` returned `Your authentication token has been invalidated. Please try signing in again.`
-- Active profile policy as of `2026-05-19`: `pi-3` is retired; runs should use only `pi-2`.
+- Active profile policy as of `2026-05-27`: primary `pi-3`; standby failover profiles in order `pi-2`, then `pi-1`.
 - `--require-healthy-profiles` preflight blocks expensive runs while recent health is bad; current short-window health has no recent audit evidence until the next playground/session run.
 - Runtime architecture principles as of `2026-05-20`: see `memory_bank/ARCHITECTURE.md` section "Philosophy / Decisions" before changing skills, task environment, proxies, or mutation/outcome gates.
 - W3A Native Environment prompt layer complete as of `2026-05-23`: monolithic task-workspace system prompt is assembled in `prompt_builder.ts`, runtime AGENTS no longer carries inherited harness instructions, user prompt/tool wording avoids transport/proxy/remote-local/local-skill exceptions, and prompt hygiene audit catches forbidden terms.

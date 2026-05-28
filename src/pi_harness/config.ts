@@ -15,7 +15,7 @@ export const BASELINE_TRIAL_TIMEOUT_MS = 20 * 60 * 1000;
 export const DEFAULT_TRIAL_TIMEOUT_MS = BASELINE_TRIAL_TIMEOUT_MS;
 export const DEFAULT_STALL_TIMEOUT_MS = BASELINE_TRIAL_TIMEOUT_MS;
 export const DEFAULT_MAX_RETRIES = 3;
-export const DEFAULT_PROFILE_IDS: ProfileId[] = ["pi-2"];
+export const DEFAULT_PROFILE_IDS: ProfileId[] = ["pi-3", "pi-2", "pi-1"];
 
 export type HarnessConfig = {
   bitgnHost: string;
