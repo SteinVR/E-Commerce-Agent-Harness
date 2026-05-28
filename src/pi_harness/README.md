@@ -44,6 +44,8 @@ cli.ts
 
 Profiles are stored under `.pi/profiles/pi-1` through `.pi/profiles/pi-6`.
 Each profile has its own `PI_CODING_AGENT_DIR`, `settings.json`, `sessions/`, and ignored `auth.json`.
+PI profile runtime auth defaults to shared Codex auth (`PI_SHARED_CODEX_AUTH=1`): the harness reads the mapped Codex `auth.json` instead of creating a separate PI OAuth grant. Default mapping is `pi-1 -> ~/.codex`, `pi-2 -> ~/.codex-profiles/1`, `pi-3 -> ~/.codex-profiles/2`, then `pi-4..pi-6 -> ~/.codex-profiles/3..5`. Override a profile with `PI_CODEX_HOME_PI_2=/path/to/codex-home`, or set `PI_SHARED_CODEX_AUTH=0` to use local PI OAuth.
+`profiles:setup` also writes `.pi/profiles/pi-N/models.json` with an `openai-codex.apiKey` shell command that reads the access token from the mapped Codex profile. This keeps raw `npm run pi:profile -- pi-N -- ...` on shared Codex auth without storing a PI refresh token.
 The active harness default order is `pi-3`, `pi-2`, `pi-1`. `pi-3` is the primary profile; `pi-2` and then `pi-1` are standby failover profiles.
 
 Useful commands:
@@ -69,7 +71,7 @@ npm run profiles:login-all
 npm run pi:profile -- pi-1 -- --version
 ```
 
-`profiles:auth-phase` starts the OpenAI Codex OAuth flow far enough to create and print the login URL, then exits without storing credentials. Actual authorization is done with `profiles:login` or `profiles:login-all`.
+With shared auth enabled, `profiles:login` runs `codex login` against the mapped `CODEX_HOME`; `profiles:auth-phase` is disabled because it would create a separate PI OAuth grant. With `PI_SHARED_CODEX_AUTH=0`, `profiles:auth-phase` starts the PI-local OpenAI Codex OAuth flow far enough to create and print the login URL, then exits without storing credentials.
 
 `playground-suite` and `session` default to `--parallel 5`. This is session concurrency, not profile count. The first configured profile is the primary profile; later configured profiles are standby resources used after recoverable profile/infrastructure failures such as auth, quota, runtime/server, or stall failures.
 

@@ -1,6 +1,5 @@
 import { getModels } from "@earendil-works/pi-ai";
 import {
-  AuthStorage,
   createAgentSession,
   DefaultResourceLoader,
   ModelRegistry,
@@ -18,6 +17,7 @@ import { snapshotTextFiles } from "../shared/fs.js";
 import { summarizeError } from "../shared/logging.js";
 import { type AuditLogger } from "./audit_log.js";
 import { ChecklistGate } from "./checklist_gate.js";
+import { createProfileAuthStorage } from "./codex_shared_auth.js";
 import {
   auditLogHasSuccessfulAnswer,
   auditLogHasSuccessfulSideEffect,
@@ -28,7 +28,7 @@ import { type BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { type HarnessConfig } from "./config.js";
 import { OutcomeGate } from "./outcome_gate.js";
 import { buildFinalAnswerRecoveryPrompt, buildNativeSystemPrompt, buildTrialPrompt } from "./prompt_builder.js";
-import { type ProfileId, profileAuthPath, profileRoot, profileSessionsDir } from "./profile_config.js";
+import { type ProfileId, profileRoot, profileSessionsDir } from "./profile_config.js";
 import { prepareWorkspace } from "./runtime_workspace.js";
 import { loadDefaultSkillRegistry } from "./skill_registry.js";
 
@@ -131,7 +131,7 @@ export async function runTrialSession(options: {
     await audit.saveArtifact(`workspace_snapshot_${trial.task_id}.json`, workspace.snapshot);
     await audit.event({ type: "prompt_assembled", prompt, instruction: trial.instruction });
 
-    const authStorage = AuthStorage.create(profileAuthPath(profileId));
+    const authStorage = createProfileAuthStorage(profileId);
     const modelRegistry = ModelRegistry.create(authStorage);
     const model = getModels(config.provider).find((candidate) => candidate.id === config.model);
     if (!model) {

@@ -4,21 +4,31 @@ import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
+import { join } from "node:path";
 
-import { AuthStorage, type AuthStatus } from "@earendil-works/pi-coding-agent";
-import { loginOpenAICodex } from "@earendil-works/pi-ai/oauth";
+import { AuthStorage, type AuthStatus, type OAuthCredential } from "@earendil-works/pi-coding-agent";
 
+import {
+  codexAuthPathForProfile,
+  codexHomeForProfile,
+  getProfileAuthSummary,
+  sharedCodexAuthEnabled,
+  SHARED_CODEX_AUTH_SOURCE,
+} from "./codex_shared_auth.js";
+import { loginCurrentOpenAICodex } from "./openai_codex_oauth.js";
 import {
   DEFAULT_MODEL,
   DEFAULT_THINKING,
   OAUTH_CALLBACK_HOST,
-  OAUTH_CALLBACK_PORT,
+  OAUTH_CALLBACK_PORTS,
   OPENAI_CODEX_PROVIDER,
   PROFILE_IDS,
   type ProfileId,
   assertProfileId,
   piBinPath,
   profileAuthPath,
+  profileModelsPath,
+  projectRoot,
   profileRoot,
   profileSessionsDir,
   profileSettingsPath,
@@ -105,6 +115,7 @@ async function ensureProfile(profileId: ProfileId): Promise<void> {
   await writeFileIfMissing(profileAuthPath(profileId), "{}\n", 0o600);
   await writeFileIfMissing(`${root}/.gitkeep`, "");
   await mergeProfileSettings(profileId);
+  await mergeProfileModels(profileId);
 }
 
 async function writeFileIfMissing(path: string, content: string, mode?: number): Promise<void> {
@@ -132,20 +143,69 @@ async function mergeProfileSettings(profileId: ProfileId): Promise<void> {
   await writeFile(settingsPath, `${JSON.stringify(merged, null, 2)}\n`);
 }
 
+async function mergeProfileModels(profileId: ProfileId): Promise<void> {
+  const modelsPath = profileModelsPath(profileId);
+  const current = await readJsonObject(modelsPath);
+  const providers = jsonObject(current.providers);
+  const providerConfig = jsonObject(providers[OPENAI_CODEX_PROVIDER]);
+  const modelOverrides = jsonObject(providerConfig.modelOverrides);
+
+  const mergedProvider = {
+    ...providerConfig,
+    apiKey: sharedCodexApiKeyCommand(profileId),
+    modelOverrides: {
+      ...modelOverrides,
+      [DEFAULT_MODEL]: jsonObject(modelOverrides[DEFAULT_MODEL]),
+    },
+  };
+  const merged = {
+    ...current,
+    providers: {
+      ...providers,
+      [OPENAI_CODEX_PROVIDER]: mergedProvider,
+    },
+  };
+  await writeFile(modelsPath, `${JSON.stringify(merged, null, 2)}\n`);
+}
+
+async function readJsonObject(path: string): Promise<Record<string, unknown>> {
+  try {
+    return parseJsonObject(await readFile(path, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function jsonObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function sharedCodexApiKeyCommand(profileId: ProfileId): string {
+  return [
+    `!cd ${shellQuote(projectRoot())}`,
+    `${shellQuote(join(projectRoot(), "node_modules", ".bin", "tsx"))} ${shellQuote(join(projectRoot(), "src", "pi_harness", "codex_token_cli.ts"))} ${profileId}`,
+  ].join(" && ");
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 async function printStatus(): Promise<void> {
   await ensureAllProfilesQuietly();
   for (const profileId of PROFILE_IDS) {
-    const authStatus = await readAuthStatus(profileId);
+    const authStatus = readAuthStatus(profileId);
     const state = authStatus.configured ? "authenticated" : "not-authenticated";
     const source = authStatus.source ? ` source=${authStatus.source}` : "";
-    console.log(`${profileId}: ${state}${source} auth=${profileAuthPath(profileId)}`);
+    const label = authStatus.label ? ` label=${authStatus.label}` : "";
+    console.log(`${profileId}: ${state}${source}${label} auth=${profileAuthPath(profileId)}`);
   }
 }
 
 async function doctor(): Promise<void> {
   await ensureAllProfilesQuietly();
   await assertPiInstalled();
-  await assertCallbackPortAvailable();
+  await assertAnyCallbackPortAvailable();
 
   for (const profileId of PROFILE_IDS) {
     await assertWritable(profileRoot(profileId));
@@ -153,7 +213,9 @@ async function doctor(): Promise<void> {
     await assertWritable(profileAuthPath(profileId));
   }
 
-  console.log(`DOCTOR_OK provider=${OPENAI_CODEX_PROVIDER} profiles=${PROFILE_IDS.length} callbackPort=${OAUTH_CALLBACK_PORT}`);
+  console.log(
+    `DOCTOR_OK provider=${OPENAI_CODEX_PROVIDER} profiles=${PROFILE_IDS.length} sharedAuth=${sharedCodexAuthEnabled() ? "enabled" : "disabled"} callbackPorts=${OAUTH_CALLBACK_PORTS.join(",")}`,
+  );
 }
 
 async function ensureAllProfilesQuietly(): Promise<void> {
@@ -170,30 +232,47 @@ async function assertWritable(path: string): Promise<void> {
   await access(path, fsConstants.W_OK);
 }
 
-async function assertCallbackPortAvailable(): Promise<void> {
+async function assertAnyCallbackPortAvailable(): Promise<void> {
+  const errors: string[] = [];
+  for (const port of OAUTH_CALLBACK_PORTS) {
+    try {
+      await assertCallbackPortAvailable(port);
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      errors.push(`${port}: ${message}`);
+    }
+  }
+
+  throw new Error(`No OAuth callback port available on ${OAUTH_CALLBACK_HOST} (${errors.join("; ")})`);
+}
+
+async function assertCallbackPortAvailable(port: number): Promise<void> {
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const server = createServer();
     server.once("error", (error) => rejectPromise(error));
-    server.listen(OAUTH_CALLBACK_PORT, OAUTH_CALLBACK_HOST, () => {
+    server.listen(port, OAUTH_CALLBACK_HOST, () => {
       server.close(() => resolvePromise());
     });
   });
 }
 
-async function readAuthStatus(profileId: ProfileId): Promise<AuthStatus> {
-  const storage = await AuthStorage.create(profileAuthPath(profileId));
-  const status = await storage.getAuthStatus(OPENAI_CODEX_PROVIDER);
-  return status as AuthStatus;
+function readAuthStatus(profileId: ProfileId): AuthStatus {
+  return getProfileAuthSummary(profileId) as AuthStatus;
 }
 
 async function runAuthPhase(profileId: ProfileId): Promise<void> {
   await ensureProfile(profileId);
-  await assertCallbackPortAvailable();
+  if (sharedCodexAuthEnabled()) {
+    throw new Error(
+      `auth-phase would create a separate PI OAuth grant. Shared auth is enabled; run profiles:login -- ${profileId} to login the mapped Codex profile, or set PI_SHARED_CODEX_AUTH=0 for local PI OAuth.`,
+    );
+  }
 
-  await loginOpenAICodex({
+  await loginCurrentOpenAICodex({
     originator: "bitgn-pi",
     onAuth: (auth) => {
-      console.log(`AUTH_PHASE_OK profile=${profileId} provider=${OPENAI_CODEX_PROVIDER} callback=http://localhost:${OAUTH_CALLBACK_PORT}/auth/callback`);
+      console.log(`AUTH_PHASE_OK profile=${profileId} provider=${OPENAI_CODEX_PROVIDER} callback=${auth.redirectUri}`);
       console.log(`AUTH_URL ${auth.url}`);
       process.exitCode = 0;
       setTimeout(() => process.exit(0), 0);
@@ -206,13 +285,17 @@ async function runAuthPhase(profileId: ProfileId): Promise<void> {
 
 async function loginProfile(profileId: ProfileId, options: CliOptions): Promise<void> {
   await ensureProfile(profileId);
-  await assertCallbackPortAvailable();
+  if (sharedCodexAuthEnabled()) {
+    await loginSharedCodexProfile(profileId);
+    return;
+  }
 
   const authStorage = await AuthStorage.create(profileAuthPath(profileId));
   const readline = createInterface({ input, output });
 
   try {
-    await authStorage.login(OPENAI_CODEX_PROVIDER, {
+    const credentials = await loginCurrentOpenAICodex({
+      originator: "bitgn-pi",
       onAuth: (auth) => {
         console.log(`LOGIN_URL profile=${profileId}`);
         console.log(auth.url);
@@ -223,16 +306,48 @@ async function loginProfile(profileId: ProfileId, options: CliOptions): Promise<
       onPrompt: async (prompt) => readline.question(`${prompt.message}\n> `),
       onManualCodeInput: async () => readline.question("Browser callback is active. Paste callback URL/code here only if automatic callback fails:\n> "),
     });
+    const credential: OAuthCredential = {
+      type: "oauth",
+      ...credentials,
+    };
+    authStorage.set(OPENAI_CODEX_PROVIDER, credential);
   } finally {
     readline.close();
   }
 
-  const status = await readAuthStatus(profileId);
+  const status = readAuthStatus(profileId);
   if (!status.configured) {
     throw new Error(`Login finished but ${profileId} is still not authenticated`);
   }
 
   console.log(`LOGIN_OK profile=${profileId} auth=${profileAuthPath(profileId)}`);
+}
+
+async function loginSharedCodexProfile(profileId: ProfileId): Promise<void> {
+  const codexHome = codexHomeForProfile(profileId);
+  await mkdir(codexHome, { recursive: true });
+  console.log(`LOGIN_SHARED profile=${profileId} source=${SHARED_CODEX_AUTH_SOURCE} codexHome=${codexHome}`);
+
+  const child = spawn("codex", ["login"], {
+    env: {
+      ...process.env,
+      CODEX_HOME: codexHome,
+    },
+    stdio: "inherit",
+  });
+
+  const exitCode = await new Promise<number>((resolvePromise) => {
+    child.on("exit", (code) => resolvePromise(code ?? 1));
+  });
+  if (exitCode !== 0) {
+    throw new Error(`codex login failed for ${profileId} with exit code ${exitCode}`);
+  }
+
+  const status = readAuthStatus(profileId);
+  if (!status.configured) {
+    throw new Error(`Codex login finished but ${profileId} cannot read shared auth at ${codexAuthPathForProfile(profileId)}`);
+  }
+  console.log(`LOGIN_OK profile=${profileId} source=${SHARED_CODEX_AUTH_SOURCE} auth=${codexAuthPathForProfile(profileId)}`);
 }
 
 async function loginAll(options: CliOptions): Promise<void> {
@@ -241,6 +356,18 @@ async function loginAll(options: CliOptions): Promise<void> {
     await loginProfile(profileId, options);
   }
   console.log(`LOGIN_ALL_OK profiles=${PROFILE_IDS.length}`);
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> {
+  try {
+    const value = JSON.parse(raw) as unknown;
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+  } catch {
+    // Invalid auth storage should not block recovery; setup will keep a valid JSON file.
+  }
+  return {};
 }
 
 function openBrowser(url: string): void {

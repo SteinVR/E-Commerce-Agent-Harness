@@ -49,11 +49,48 @@ import {
   type ScheduledJobFinal,
   type SchedulerEvent,
 } from "../../src/pi_harness/session_scheduler.js";
+import {
+  buildAuthorizeUrl,
+  extractAccountIdFromAccessToken,
+  OPENAI_CODEX_OAUTH_SCOPE,
+  parseAuthorizationInput,
+} from "../../src/pi_harness/openai_codex_oauth.js";
+import { codexHomeForProfile, sharedCodexAuthEnabled } from "../../src/pi_harness/codex_shared_auth.js";
 
 async function main(): Promise<void> {
   assert.deepEqual(parseProfileList("pi-1,pi-2", ["pi-1"]), ["pi-1", "pi-2"]);
   assert.deepEqual(harnessConfigFromEnv({}).profiles, ["pi-3", "pi-2", "pi-1"]);
   const config = harnessConfigFromEnv({});
+
+  assert.match(OPENAI_CODEX_OAUTH_SCOPE, /api\.connectors\.read/);
+  assert.match(OPENAI_CODEX_OAUTH_SCOPE, /api\.connectors\.invoke/);
+  const authorizeUrl = new URL(
+    buildAuthorizeUrl({
+      redirectUri: "http://localhost:1457/auth/callback",
+      state: "state-1",
+      codeChallenge: "challenge-1",
+      originator: "bitgn-pi",
+    }),
+  );
+  assert.equal(authorizeUrl.origin + authorizeUrl.pathname, "https://auth.openai.com/oauth/authorize");
+  assert.equal(authorizeUrl.searchParams.get("client_id"), "app_EMoamEEZ73f0CkXaXp7hrann");
+  assert.equal(authorizeUrl.searchParams.get("redirect_uri"), "http://localhost:1457/auth/callback");
+  assert.equal(authorizeUrl.searchParams.get("scope"), OPENAI_CODEX_OAUTH_SCOPE);
+  assert.equal(authorizeUrl.searchParams.get("codex_cli_simplified_flow"), "true");
+  assert.equal(authorizeUrl.searchParams.get("originator"), "bitgn-pi");
+  assert.deepEqual(parseAuthorizationInput("http://localhost:1457/auth/callback?code=abc&state=state-1"), {
+    code: "abc",
+    state: "state-1",
+  });
+  assert.deepEqual(parseAuthorizationInput("abc#state-1"), { code: "abc", state: "state-1" });
+  assert.deepEqual(parseAuthorizationInput("code=abc&state=state-1"), { code: "abc", state: "state-1" });
+  assert.equal(extractAccountIdFromAccessToken(fakeJwt({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } })), "acct-1");
+  assert.equal(sharedCodexAuthEnabled({}), true);
+  assert.equal(sharedCodexAuthEnabled({ PI_SHARED_CODEX_AUTH: "0" }), false);
+  assert.equal(codexHomeForProfile("pi-2", { PI_CODEX_HOME_PI_2: "/tmp/codex-pi-2" }), "/tmp/codex-pi-2");
+  assert.match(codexHomeForProfile("pi-1", {}), /\/\.codex$/);
+  assert.match(codexHomeForProfile("pi-2", {}), /\/\.codex-profiles\/1$/);
+  assert.match(codexHomeForProfile("pi-3", {}), /\/\.codex-profiles\/2$/);
 
   const rr = new ProfileRoundRobin(["pi-1", "pi-2"]);
   assert.equal(rr.next(), "pi-1");
@@ -2274,6 +2311,14 @@ async function verifySchedulerNonFailoverRetry(): Promise<SchedulerSmokeEvidence
 
 async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function fakeJwt(payload: Record<string, unknown>): string {
+  return [base64Url({ alg: "none", typ: "JWT" }), base64Url(payload), "signature"].join(".");
+}
+
+function base64Url(value: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
 }
 
 main().catch((error: unknown) => {

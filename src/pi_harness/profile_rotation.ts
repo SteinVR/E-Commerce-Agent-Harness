@@ -1,7 +1,5 @@
-import { access } from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
-
-import { type ProfileId, profileAuthPath } from "./profile_config.js";
+import { hasProfileAuth } from "./codex_shared_auth.js";
+import { type ProfileId } from "./profile_config.js";
 
 export type FailureClass = "auth" | "quota" | "stall" | "runtime" | "task" | "unknown";
 
@@ -65,12 +63,7 @@ export function isProfileFailoverFailure(kind: FailureClass): boolean {
 }
 
 export async function profileHasAuth(profileId: ProfileId): Promise<boolean> {
-  try {
-    await access(profileAuthPath(profileId), fsConstants.R_OK);
-    return true;
-  } catch {
-    return false;
-  }
+  return hasProfileAuth(profileId);
 }
 
 export function distributeRoundRobin<T>(items: T[], groupCount: number): T[][] {

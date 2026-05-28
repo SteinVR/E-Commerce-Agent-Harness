@@ -9,7 +9,8 @@ export const OPENAI_CODEX_PROVIDER = "openai-codex";
 export const DEFAULT_MODEL = "gpt-5.4-mini";
 export const DEFAULT_THINKING = "xhigh";
 export const OAUTH_CALLBACK_HOST = "127.0.0.1";
-export const OAUTH_CALLBACK_PORT = 1455;
+export const OAUTH_CALLBACK_PORTS = [1455, 1457] as const;
+export const OAUTH_CALLBACK_PORT = OAUTH_CALLBACK_PORTS[0];
 
 export function projectRoot(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -37,6 +38,10 @@ export function profileSessionsDir(profileId: ProfileId): string {
 
 export function profileSettingsPath(profileId: ProfileId): string {
   return join(profileRoot(profileId), "settings.json");
+}
+
+export function profileModelsPath(profileId: ProfileId): string {
+  return join(profileRoot(profileId), "models.json");
 }
 
 export function piBinPath(): string {
