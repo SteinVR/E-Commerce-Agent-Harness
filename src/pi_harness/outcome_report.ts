@@ -49,6 +49,77 @@ type OutcomeSummary = {
   score_text: string;
 };
 
+export type ProgressSnapshot = {
+  total: number;
+  completed: number;
+  running: number;
+  queued: number;
+  retries: number;
+  score: number;
+  avgElapsedMs?: number;
+  etaMs?: number;
+};
+
+export class OutcomeProgressTracker {
+  private total: number;
+  private readonly startedAtMs: number;
+  private readonly activeJobIds = new Set<string>();
+  private readonly completedJobIds = new Set<string>();
+  private retries = 0;
+  private score = 0;
+  private elapsedTotalMs = 0;
+  private elapsedCount = 0;
+
+  constructor(total: number, startedAtMs = Date.now()) {
+    this.total = total;
+    this.startedAtMs = startedAtMs;
+  }
+
+  observeSchedulerEvent(event: SchedulerEvent): void {
+    if (event.type === "scheduler_queue_created") {
+      this.total = event.job_count;
+      return;
+    }
+    if (event.type === "scheduler_job_assigned" && !this.completedJobIds.has(event.job_id)) {
+      this.activeJobIds.add(event.job_id);
+      return;
+    }
+    if (event.type === "scheduler_job_retry") {
+      this.retries += 1;
+    }
+  }
+
+  recordFinal(final: ScheduledJobFinal<unknown>, outcome: ReportedTrialOutcome | undefined): void {
+    if (this.completedJobIds.has(final.jobId)) {
+      return;
+    }
+    this.completedJobIds.add(final.jobId);
+    this.activeJobIds.delete(final.jobId);
+    this.score += outcome?.score ?? 0;
+    if (outcome && Number.isFinite(outcome.elapsedMs)) {
+      this.elapsedTotalMs += outcome.elapsedMs;
+      this.elapsedCount += 1;
+    }
+  }
+
+  snapshot(nowMs = Date.now()): ProgressSnapshot {
+    const completed = this.completedJobIds.size;
+    const remaining = Math.max(0, this.total - completed);
+    const wallElapsedMs = Math.max(0, nowMs - this.startedAtMs);
+    return {
+      total: this.total,
+      completed,
+      running: this.activeJobIds.size,
+      queued: Math.max(0, this.total - completed - this.activeJobIds.size),
+      retries: this.retries,
+      score: this.score,
+      ...(this.elapsedCount > 0 ? { avgElapsedMs: this.elapsedTotalMs / this.elapsedCount } : {}),
+      ...(completed > 0 && remaining > 0 ? { etaMs: (wallElapsedMs / completed) * remaining } : {}),
+      ...(completed >= this.total ? { etaMs: 0 } : {}),
+    };
+  }
+}
+
 export function reportedOutcomesFromFinals(finals: Array<ScheduledJobFinal<PlaygroundSuiteOutcome>>): ReportedTrialOutcome[] {
   return finals.flatMap((final) => (final.value ? [reportedOutcomeFromFinal(final.value, final)] : []));
 }
@@ -152,19 +223,44 @@ export function formatScoredOutcome(outcome: ScoredTrialOutcome): string {
   const errorText = outcome.error ? ` error=${outcome.error}` : "";
   const validationText = outcome.validation.ok ? "audit=ok" : `audit_findings=${outcome.validation.findings.length}`;
   const detail = outcome.scoreDetail.length > 0 ? ` detail=${outcome.scoreDetail.join(" | ")}` : "";
-  return `task=${outcome.taskId} trial=${outcome.trialId} profile=${outcome.profileId} score=${scoreText} answered=${outcome.answered} ${validationText} audit=${outcome.auditPath}${errorText}${detail}`;
+  return `task=${outcome.taskId} profile=${outcome.profileId} score=${scoreText} answered=${outcome.answered} elapsed=${formatElapsedMs(outcome.elapsedMs)} ${validationText}${errorText}${detail}`;
 }
 
 export function formatUnscoredOutcome(outcome: TrialRunOutcome): string {
   const errorText = outcome.error ? ` error=${outcome.error}` : "";
   const closureText = "closureSkippedReason" in outcome && typeof outcome.closureSkippedReason === "string" ? ` closure=${outcome.closureSkippedReason}` : "";
   const validationText = outcome.validation.ok ? "audit=ok" : `audit_findings=${outcome.validation.findings.length}`;
-  return `task=${outcome.taskId} trial=${outcome.trialId} profile=${outcome.profileId} score=not_closed answered=${outcome.answered} ${validationText} audit=${outcome.auditPath}${errorText}${closureText}`;
+  return `task=${outcome.taskId} profile=${outcome.profileId} score=not_closed answered=${outcome.answered} elapsed=${formatElapsedMs(outcome.elapsedMs)} ${validationText}${errorText}${closureText}`;
 }
 
 export function formatScoreSummary(outcomes: ReportedTrialOutcome[]): string {
   const summary = summarizeOutcomes(outcomes);
   return `score_summary: ${summary.score_text} closed=${summary.closed}/${summary.total} left_open=${summary.left_open} answered=${summary.answered}/${summary.total} audit_ok=${summary.audit_ok}/${summary.total} errors=${summary.errors}`;
+}
+
+export function formatProgressSnapshot(snapshot: ProgressSnapshot): string {
+  const avgText = snapshot.avgElapsedMs === undefined ? "n/a" : formatElapsedMs(snapshot.avgElapsedMs);
+  const etaText = snapshot.etaMs === undefined ? "n/a" : formatEtaMs(snapshot.etaMs);
+  return `progress ${snapshot.completed}/${snapshot.total} score=${snapshot.score.toFixed(3)} running=${snapshot.running} queued=${snapshot.queued} retries=${snapshot.retries} avg=${avgText} eta=${etaText}`;
+}
+
+export function formatElapsedMs(elapsedMs: number): string {
+  const safeMs = Math.max(0, Math.round(elapsedMs));
+  if (safeMs < 1000) {
+    return `${safeMs}ms`;
+  }
+  const totalSeconds = Math.round(safeMs / 1000);
+  const seconds = totalSeconds % 60;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const minutes = totalMinutes % 60;
+  const hours = Math.floor(totalMinutes / 60);
+  if (hours > 0) {
+    return `${hours}h${padTwo(minutes)}m${padTwo(seconds)}s`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m${padTwo(seconds)}s`;
+  }
+  return `${totalSeconds}s`;
 }
 
 export function summarizeOutcomes(outcomes: ReportedTrialOutcome[]): OutcomeSummary {
@@ -233,6 +329,24 @@ function scoreFromResult(result: { score: number; score_available?: boolean }): 
     return result.score;
   }
   return undefined;
+}
+
+function padTwo(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function formatEtaMs(etaMs: number): string {
+  const safeMs = Math.max(0, Math.round(etaMs));
+  if (safeMs < 60_000) {
+    return formatElapsedMs(safeMs);
+  }
+  const totalMinutes = Math.max(1, Math.round(safeMs / 60_000));
+  const minutes = totalMinutes % 60;
+  const hours = Math.floor(totalMinutes / 60);
+  if (hours > 0) {
+    return minutes === 0 ? `${hours}h` : `${hours}h${padTwo(minutes)}m`;
+  }
+  return `${totalMinutes}m`;
 }
 
 function validationWithTrialResult(outcome: TrialRunOutcome, result: TrialResult): AuditValidationResult {

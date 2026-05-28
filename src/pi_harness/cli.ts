@@ -15,10 +15,13 @@ import { isTrialClosureSafe, trialClosureBlocker } from "./trial_lifecycle.js";
 import {
   appendTrialClosureSkipped,
   appendTrialResult,
+  formatElapsedMs,
+  formatProgressSnapshot,
   formatScoreSummary,
   formatScoredOutcome,
   formatUnscoredOutcome,
   isScoredTrialOutcome,
+  OutcomeProgressTracker,
   reportedOutcomeFromFinal,
   reportedOutcomesFromFinals,
   withTrialResult,
@@ -56,6 +59,8 @@ type ProfileHealth = {
   reason?: string | undefined;
   auditPath?: string | undefined;
 };
+
+const PROGRESS_HEARTBEAT_MS = 30_000;
 
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
@@ -144,9 +149,9 @@ async function runPlaygroundTaskWithRetries(
     if (closureBlocker) {
       await appendTrialClosureSkipped(outcome, closureBlocker);
       if (unscoredRetryReason) {
-        console.log(`retrying task=${taskId} profile=${profileId} reason=${unscoredRetryReason} audit=${outcome.auditPath}`);
+        console.log(`retrying task=${taskId} profile=${profileId} reason=${unscoredRetryReason} elapsed=${formatElapsedMs(outcome.elapsedMs)}`);
       } else {
-        console.log(`trial_left_open task=${taskId} profile=${profileId} reason=${closureBlocker} audit=${outcome.auditPath}`);
+        console.log(`trial_left_open task=${taskId} profile=${profileId} reason=${closureBlocker} elapsed=${formatElapsedMs(outcome.elapsedMs)}`);
       }
       if (outcome.error && isRedispatchableFailure(classifyFailure(outcome.error))) {
         profiles.markExhausted(profileId);
@@ -164,7 +169,7 @@ async function runPlaygroundTaskWithRetries(
     if (!retryReason) {
       return scored;
     }
-    console.log(`retrying task=${taskId} profile=${profileId} reason=${retryReason} audit=${outcome.auditPath}`);
+    console.log(`retrying task=${taskId} profile=${profileId} reason=${retryReason} elapsed=${formatElapsedMs(outcome.elapsedMs)}`);
     if (outcome.error && isRedispatchableFailure(classifyFailure(outcome.error))) {
       profiles.markExhausted(profileId);
     }
@@ -197,15 +202,26 @@ async function cmdPlaygroundSuite(config: HarnessConfig, args: ParsedArgs): Prom
     console.log(`parallel_sessions: ${Math.max(1, Math.min(parallel, taskIds.length || 1))}`);
 
     const jobs = taskIds.map((taskId) => createPlaygroundSuiteJob(config, suiteName, taskId));
-    const finals = await runScheduledJobs({
-      jobs,
-      profiles: config.profiles,
-      parallel,
-      maxAttempts: config.maxRetries,
-      onEvent: (event) => {
-        schedulerEvents.push(event);
-      },
-    });
+    const progress = new OutcomeProgressTracker(jobs.length);
+    const stopProgress = startProgressHeartbeat(progress);
+    let finals: Array<ScheduledJobFinal<PlaygroundSuiteOutcome>> = [];
+    try {
+      finals = await runScheduledJobs({
+        jobs,
+        profiles: config.profiles,
+        parallel,
+        maxAttempts: config.maxRetries,
+        onEvent: (event) => {
+          schedulerEvents.push(event);
+          progress.observeSchedulerEvent(event);
+        },
+        onJobFinal: (final) => {
+          progress.recordFinal(final, final.value ? reportedOutcomeFromFinal(final.value, final) : undefined);
+        },
+      });
+    } finally {
+      stopProgress();
+    }
     const outcomes = reportedOutcomesFromFinals(finals);
 
     await writeOutcomeReport(config, reportId, suiteName, "playground-suite", outcomes, schedulerEvents);
@@ -232,22 +248,31 @@ async function cmdSession(config: HarnessConfig, args: ParsedArgs): Promise<void
 
     const jobs = run.trial_ids.map((trialId) => createSessionJob(config, run.run_id, trialId));
     const reportedByJobId = new Map<string, ReportedTrialOutcome>();
-    const finals = await runScheduledJobs({
-      jobs,
-      profiles: config.profiles,
-      parallel,
-      maxAttempts: config.maxRetries,
-      onEvent: (event) => {
-        schedulerEvents.push(event);
-      },
-      onJobFinal: async (final) => {
-        const reported = await scoreSessionFinal(config, final);
-        if (reported) {
-          reportedByJobId.set(final.jobId, reported);
-          console.log(isScoredTrialOutcome(reported) ? formatScoredOutcome(reported) : formatUnscoredOutcome(reported));
-        }
-      },
-    });
+    const progress = new OutcomeProgressTracker(jobs.length);
+    const stopProgress = startProgressHeartbeat(progress);
+    let finals: Array<ScheduledJobFinal<TrialRunOutcome>> = [];
+    try {
+      finals = await runScheduledJobs({
+        jobs,
+        profiles: config.profiles,
+        parallel,
+        maxAttempts: config.maxRetries,
+        onEvent: (event) => {
+          schedulerEvents.push(event);
+          progress.observeSchedulerEvent(event);
+        },
+        onJobFinal: async (final) => {
+          const reported = await scoreSessionFinal(config, final);
+          progress.recordFinal(final, reported);
+          if (reported) {
+            reportedByJobId.set(final.jobId, reported);
+            console.log(isScoredTrialOutcome(reported) ? formatScoredOutcome(reported) : formatUnscoredOutcome(reported));
+          }
+        },
+      });
+    } finally {
+      stopProgress();
+    }
     const allOutcomes = finals.flatMap((final) => {
       const reported = reportedByJobId.get(final.jobId);
       return reported ? [reported] : [];
@@ -273,9 +298,9 @@ function createPlaygroundSuiteJob(config: HarnessConfig, suiteName: string, task
         if (closureBlocker) {
           await appendTrialClosureSkipped(outcome, closureBlocker);
           if (unscoredRetryReason) {
-            console.log(`retrying task=${taskId} profile=${profileId} reason=${unscoredRetryReason} audit=${outcome.auditPath}`);
+            console.log(`retrying task=${taskId} profile=${profileId} reason=${unscoredRetryReason} elapsed=${formatElapsedMs(outcome.elapsedMs)}`);
           } else {
-            console.log(`trial_left_open task=${taskId} profile=${profileId} reason=${closureBlocker} audit=${outcome.auditPath}`);
+            console.log(`trial_left_open task=${taskId} profile=${profileId} reason=${closureBlocker} elapsed=${formatElapsedMs(outcome.elapsedMs)}`);
           }
           return schedulerResultForOutcome(outcome, unscoredRetryReason);
         }
@@ -284,7 +309,7 @@ function createPlaygroundSuiteJob(config: HarnessConfig, suiteName: string, task
         const scored = withTrialResult(outcome, result);
         const retryReason = retryReasonForScoredAttempt(scored);
         if (retryReason) {
-          console.log(`retrying task=${taskId} profile=${profileId} reason=${retryReason} audit=${outcome.auditPath}`);
+          console.log(`retrying task=${taskId} profile=${profileId} reason=${retryReason} elapsed=${formatElapsedMs(outcome.elapsedMs)}`);
         }
         return schedulerResultForOutcome(scored, retryReason);
       });
@@ -303,7 +328,7 @@ function createSessionJob(config: HarnessConfig, runId: string, trialId: string)
         const outcome = await runOneAttempt(config, proxy, trial, profileId, `session_${runId}_attempt${attempt}`);
         const retryReason = await retryReasonForAttempt(outcome);
         if (retryReason) {
-          console.log(`retrying trial=${trial.trial_id} task=${trial.task_id} profile=${profileId} reason=${retryReason} audit=${outcome.auditPath}`);
+          console.log(`retrying task=${trial.task_id} profile=${profileId} reason=${retryReason} elapsed=${formatElapsedMs(outcome.elapsedMs)}`);
         }
         return schedulerResultForOutcome(outcome, retryReason);
       });
@@ -737,6 +762,14 @@ function optionProfile(args: ParsedArgs, fallback: ProfileId | undefined): Profi
     throw new Error("no profile configured");
   }
   return fallback;
+}
+
+function startProgressHeartbeat(progress: OutcomeProgressTracker, intervalMs = PROGRESS_HEARTBEAT_MS): () => void {
+  const timer = setInterval(() => {
+    console.log(formatProgressSnapshot(progress.snapshot()));
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 async function appendRuntimeLog(config: HarnessConfig, level: "INFO" | "WARN" | "ERROR", message: string): Promise<void> {

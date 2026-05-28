@@ -9,6 +9,16 @@ Task framing -> plan todo items -> delegate or execute -> self-review -> handoff
 ## Verification conventions
 - Verification must be proportional: for text-only edits, inspect the diff, search stale wording if relevant, and self-review; do not run broad checks such as typecheck or full test suites unless the text is generated/schema-bound, a focused test directly asserts the changed contract, or the user asks for it.
 
+## Run execution conventions
+- For long dev/session runs where the user wants live progress, run the command inside a named `tmux` session, not as a detached background shell job. Keep the harness command in the foreground inside tmux so stdout/stderr, `progress ...`, task result lines, retries, and final status are visible to both the user and Codex.
+- Before creating a new run session, check whether the target tmux session already exists with `tmux has-session -t <name>` or list sessions with `tmux ls`; do not accidentally start duplicate dev runs.
+- Preferred full dev run shape:
+  - create or attach: `tmux new -s bitgn-dev` or `tmux attach -t bitgn-dev`;
+  - inside tmux: `set -a && source .env && set +a`;
+  - inside tmux: `npm run session -- --run-name <meaningful-run-name> --parallel 5 --require-healthy-profiles`.
+- Codex should monitor the same live run by reading tmux output, for example `tmux capture-pane -pt bitgn-dev -S -200`, and report progress/status from those lines instead of launching a second command.
+- If health preflight blocks because there is no recent live evidence, do not bypass it silently for an expensive full dev run. Run a small playground smoke first or ask before proceeding.
+
 ## Memory Bank (SSOT)
 - Directory is `memory_bank/`.
 - **TASKS.md:** grouped, ordered high-level tasks only (lives directly in `memory_bank/`, not inside `tasks/`).

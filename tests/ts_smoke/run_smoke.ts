@@ -16,7 +16,16 @@ import { classifyFailure, distributeRoundRobin, isProfileFailoverFailure, Profil
 import { projectRoot } from "../../src/pi_harness/profile_config.js";
 import { sessionSubmissionBlockers } from "../../src/pi_harness/session_submission.js";
 import { OutcomeGate } from "../../src/pi_harness/outcome_gate.js";
-import { reportedOutcomeFromFinal, summarizeOutcomes, writeOutcomeReport } from "../../src/pi_harness/outcome_report.js";
+import {
+  formatElapsedMs,
+  formatProgressSnapshot,
+  formatScoredOutcome,
+  formatUnscoredOutcome,
+  OutcomeProgressTracker,
+  reportedOutcomeFromFinal,
+  summarizeOutcomes,
+  writeOutcomeReport,
+} from "../../src/pi_harness/outcome_report.js";
 import { isTrialClosureSafe, trialClosureBlocker } from "../../src/pi_harness/trial_lifecycle.js";
 import {
   PromptWatchdogError,
@@ -115,6 +124,86 @@ async function main(): Promise<void> {
   assert.equal(leftOpenReport.sessionId, "session-open");
   assert.equal(leftOpenReport.profileAttempts?.[0]?.auditPath, "/tmp/audit-open.jsonl");
   assert.equal(summarizeOutcomes([leftOpenReport]).left_open, 1);
+  assert.equal(formatElapsedMs(999), "999ms");
+  assert.equal(formatElapsedMs(65_400), "1m05s");
+  assert.equal(formatElapsedMs(3_725_000), "1h02m05s");
+  const scoredLine = formatScoredOutcome({
+    ...leftOpenOutcome,
+    answered: true,
+    validation: cleanValidation,
+    elapsedMs: 65_400,
+    score: 1,
+    scoreAvailable: true,
+    scoreDetail: [],
+    state: 3,
+  });
+  assert.match(scoredLine, /elapsed=1m05s audit=ok/);
+  assert.doesNotMatch(scoredLine, /audit=\/tmp\/audit-open\.jsonl/);
+  assert.doesNotMatch(scoredLine, /trial=/);
+  const unscoredLine = formatUnscoredOutcome(leftOpenReport);
+  assert.match(unscoredLine, /elapsed=1ms audit_findings=1/);
+  assert.doesNotMatch(unscoredLine, /audit=\/tmp\/audit-open\.jsonl/);
+  assert.doesNotMatch(unscoredLine, /trial=/);
+  const progress = new OutcomeProgressTracker(3, 1_000);
+  progress.observeSchedulerEvent({
+    type: "scheduler_queue_created",
+    timestamp: "2026-05-28T00:00:00.000Z",
+    job_count: 3,
+    concurrency: 2,
+    primary_profile: "pi-3",
+    standby_profiles: ["pi-2"],
+    max_attempts: 2,
+  });
+  progress.observeSchedulerEvent({
+    type: "scheduler_job_assigned",
+    timestamp: "2026-05-28T00:00:01.000Z",
+    job_id: "job-1",
+    label: "session:job-1",
+    worker_id: 1,
+    attempt: 1,
+    profile_id: "pi-3",
+  });
+  progress.observeSchedulerEvent({
+    type: "scheduler_job_assigned",
+    timestamp: "2026-05-28T00:00:01.000Z",
+    job_id: "job-2",
+    label: "session:job-2",
+    worker_id: 2,
+    attempt: 1,
+    profile_id: "pi-3",
+  });
+  progress.observeSchedulerEvent({
+    type: "scheduler_job_retry",
+    timestamp: "2026-05-28T00:00:10.000Z",
+    job_id: "job-2",
+    label: "session:job-2",
+    attempt: 1,
+    profile_id: "pi-3",
+    reason: "stall",
+    failure_class: "stall",
+    next_profile_id: "pi-2",
+  });
+  const progressFinal: ScheduledJobFinal<TrialRunOutcome> = {
+    jobId: "job-1",
+    label: "session:job-1",
+    completed: true,
+    attempts: 1,
+    retryReasons: [],
+    profileAttempts: [],
+    value: leftOpenOutcome,
+  };
+  progress.recordFinal(progressFinal, {
+    ...leftOpenOutcome,
+    answered: true,
+    validation: cleanValidation,
+    elapsedMs: 65_400,
+    score: 1,
+    scoreAvailable: true,
+    scoreDetail: [],
+    state: 3,
+    closed: true,
+  });
+  assert.equal(formatProgressSnapshot(progress.snapshot(31_000)), "progress 1/3 score=1.000 running=1 queued=1 retries=1 avg=1m05s eta=1m");
   const leftOpenReportConfig = { ...config, logsDir: join(config.workspacesRoot, "smoke_left_open_logs") };
   const originalConsoleLog = console.log;
   console.log = () => undefined;
@@ -202,7 +291,7 @@ async function main(): Promise<void> {
   assert.equal(packageJson.scripts?.["profile-health"], "tsx src/pi_harness/cli.ts profile-health");
 
   const agents = await readFile(join(root, "src", "runtime_template", "AGENTS.md"), "utf8");
-  assert.match(agents, /single system prompt/);
+  assert.equal(agents, "");
   assert.doesNotMatch(agents, /remote trial environment/);
   assert.doesNotMatch(agents, /bitgn\s+(cat|grep|write|answer)/);
 
