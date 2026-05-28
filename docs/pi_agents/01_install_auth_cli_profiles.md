@@ -2,7 +2,7 @@
 
 ## Зона ответственности
 
-Этот файл отвечает за запуск Pi как CLI и за проектную модель профилей `pi-1` ... `pi-5`: где лежит auth, как выполнять login/status/doctor, как запускать Pi под конкретным профилем.
+Этот файл отвечает за запуск Pi как CLI и за проектную модель профилей `pi-1` ... `pi-6`: где лежит auth, как выполнять login/status/doctor, как запускать Pi под конкретным профилем.
 
 Raw upstream: [quickstart.md](upstream/quickstart.md), [usage.md](upstream/usage.md), [providers.md](upstream/providers.md), [settings.md](upstream/settings.md).
 

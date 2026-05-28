@@ -24,10 +24,12 @@ customTools: [createLoadSkillTool(skillRegistry, audit), ...taskTools],
 
 Источник agent-visible инструкций:
 
-- `src/runtime_template/AGENTS.md`;
+- `src/pi_harness/prompt_builder.ts`;
 - `src/pi_harness/skills/self-review-gate/SKILL.md`;
 - `src/pi_harness/skills/outcome-decision-checklist/SKILL.md`;
 - user prompt, собранный в `src/pi_harness/prompt_builder.ts`.
+
+`src/runtime_template/AGENTS.md` остается пустым placeholder и не загружается через Pi AGENTS context. Task-specific `AGENTS.md` / `AGENTS.MD` читается solver-ом через task workspace tools.
 
 `src/AGENTS.md` прямо запрещает создавать README внутри generated/runtime templates без нужды. Причина практичная: эти файлы копируются в trial workspace и могут загрязнить context.
 

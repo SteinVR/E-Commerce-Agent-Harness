@@ -20,7 +20,7 @@
 |------|-------|----------|--------|
 | 2026-05-18 | Strict APM dual-branch startup was not applied; user approved keeping current git layout as-is. | Low | Accepted |
 | 2026-05-18 | BitGN RPC layer is initially Python because no suitable npm/TypeScript BitGN client was found during kickoff. | Medium | Planned |
-| 2026-05-18 | Pi OAuth setup completed for `pi-1`, `pi-2`, and `pi-3`; `pi-4` and `pi-5` remain unauthenticated. Auth phase is verified for all five profiles. | Medium | Expected |
+| 2026-05-18 | Pi OAuth setup completed for `pi-1`, `pi-2`, and `pi-3`; extension profiles remain unauthenticated unless explicitly logged in. Auth phase was verified for the original five profiles. | Medium | Expected |
 | 2026-05-18 | Stored profile status is not sufficient live-auth proof: `pi-2` returned usage-limit/quota errors and `pi-3` returned invalidated OAuth token errors. | High | Partially resolved |
 | 2026-05-19 | Direct minimal Pi live check confirms `pi-2` responds successfully and `pi-3` fails with invalidated OAuth token. | High | Retired |
 | 2026-05-19 | User confirmed `pi-3` would not be restored; active harness defaults and docs used `pi-2` only. | High | Superseded |
@@ -51,9 +51,9 @@ Kickoff decisions:
 - The agent-visible task interface must be native Pi tools, not shell commands or a `bitgn` CLI wrapper.
 - Dependency installation is approved.
 - Pi Coding Agent `0.75.1` is installed locally through npm.
-- Five project-local Pi profiles exist at `.pi/profiles/pi-1` through `.pi/profiles/pi-5`; each uses an ignored `auth.json`.
-- `pi-1`, `pi-2`, and `pi-3` have stored OpenAI Codex OAuth credentials. Active default order is `pi-3`, `pi-2`, `pi-1`.
-- `npm run profiles:auth-phase -- pi-N` reaches the OpenAI Codex OAuth URL for all five profiles.
+- Six project-local Pi profiles exist at `.pi/profiles/pi-1` through `.pi/profiles/pi-6`; each uses an ignored `auth.json`.
+- Current local status on `2026-05-28`: `pi-2` and `pi-3` have stored OpenAI Codex OAuth credentials; `pi-1`, `pi-4`, `pi-5`, and `pi-6` are not authenticated in project-local `.pi`. Active default order remains `pi-3`, `pi-2`, `pi-1`.
+- `npm run profiles:auth-phase -- pi-N` reaches the OpenAI Codex OAuth URL for the original five profiles; `pi-6` still needs auth-phase proof if it is promoted into active use.
 - Native Pi harness now has Python BitGN proxy, native PCM tools, todo, runtime template, session runner, `playground-suite`, active profile order `pi-3`, `pi-2`, `pi-1`, watchdog/retry, and audit validation.
 - Live playground smoke: `t01` through `pi-2`, trial `vm2-Lx924L4tGPCJPvYgMz5eZhLUnDE`, score `1.0`, audit at `logs/runtime/2026-05-18T16-17-51-188Z_playground_t01_pi-2_12664813/audit.jsonl`.
 - Live post-isolation playground smoke: `t02` through `pi-3`, trial `vm2-Lx94GUEyiGvLpBwKc4W9KPqSuxL`, score `1.0`, audit at `logs/runtime/2026-05-18T16-34-40-960Z_playground_attempt1_t02_pi-3_1131b1a3/audit.jsonl`.

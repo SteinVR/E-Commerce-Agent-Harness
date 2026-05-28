@@ -488,17 +488,9 @@ References are relative to this harness-owned skill body.
 
 ## Runtime Workspace AGENTS.md
 
-The runtime template contains:
+The runtime template `AGENTS.md` is intentionally empty.
 
-```markdown
-# Task Workspace Runtime
-
-This file is part of the runtime workspace template. Agent operating rules are assembled by the harness as a single system prompt.
-
-Task-specific workspace rules must be read from the task workspace through the task workspace tools.
-```
-
-Important: the Pi resource loader is configured with `agentsFilesOverride: () => ({ agentsFiles: [] })`, so this file is not loaded into the Pi system prompt by the normal Pi AGENTS mechanism. It exists in the task workspace and is read through task workspace tools during the mandatory startup sequence.
+Important: the Pi resource loader is configured with `agentsFilesOverride: () => ({ agentsFiles: [] })`, so this file is not loaded into the Pi system prompt by the normal Pi AGENTS mechanism. Task-specific workspace rules must be read from the BitGN task workspace through task workspace tools.
 
 ## Current Observability Gap
 

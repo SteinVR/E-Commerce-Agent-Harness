@@ -41,7 +41,7 @@ BitGN-PI использует Pi Coding Agent как programmable agent runtime.
 | Native BitGN tools | `src/pi_extensions/bitgn_trial_tools/tools.ts` |
 | Todo tool | `src/pi_extensions/todo/tools.ts` |
 | Harness skills | `src/pi_harness/skill_registry.ts`, `src/pi_harness/skills/*/SKILL.md`, `src/pi_extensions/harness_skills/tools.ts` |
-| Runtime instructions | `src/runtime_template/AGENTS.md`, `src/pi_harness/prompt_builder.ts` |
+| Runtime instructions | `src/pi_harness/prompt_builder.ts`, `src/pi_harness/skills/*/SKILL.md` |
 | Audit validation | `src/pi_harness/audit_validator.ts` |
 
 ## Review checklist для Pi-related changes

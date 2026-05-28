@@ -42,7 +42,7 @@ cli.ts
 - `profile_cli.ts` -- profile setup, OAuth status, login, auth-phase, and direct `pi` wrapper commands.
 - `profile_config.ts` -- profile paths and model/provider defaults.
 
-Profiles are stored under `.pi/profiles/pi-1` through `.pi/profiles/pi-5`.
+Profiles are stored under `.pi/profiles/pi-1` through `.pi/profiles/pi-6`.
 Each profile has its own `PI_CODING_AGENT_DIR`, `settings.json`, `sessions/`, and ignored `auth.json`.
 The active harness default order is `pi-3`, `pi-2`, `pi-1`. `pi-3` is the primary profile; `pi-2` and then `pi-1` are standby failover profiles.
 

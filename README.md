@@ -235,7 +235,7 @@ Watchdog защищает от зависших sessions. Таймауты в co
 - verification reminder;
 - final-answer recovery prompt.
 
-`src/runtime_template/AGENTS.md` - task-facing manifest внутри per-trial workspace. Competition-critical harness правила живут в system prompt, а не в runtime template, чтобы task AGENTS.md из BitGN оставался авторитетным для task-specific правил.
+`src/runtime_template/AGENTS.md` - пустой placeholder внутри generated runtime workspace. Solver не получает его через Pi AGENTS loading: `DefaultResourceLoader` запускается с `noContextFiles` и empty `agentsFilesOverride`. Competition-critical harness правила живут в system prompt, а task-specific правила читаются через task workspace `AGENTS.md` / `AGENTS.MD` из BitGN.
 
 ### Native Tools
 
