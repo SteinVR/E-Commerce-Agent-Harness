@@ -99,6 +99,7 @@ export async function runTrialSession(options: {
   trial: TrialInfo;
   profileId: ProfileId;
   audit: AuditLogger;
+  sideEffectRecovery?: boolean | undefined;
 }): Promise<TrialRunOutcome> {
   const { config, proxy, trial, profileId, audit } = options;
   const startedAt = Date.now();
@@ -128,6 +129,12 @@ export async function runTrialSession(options: {
       profile_id: profileId,
       workspace: workspace.path,
     });
+    if (options.sideEffectRecovery === true) {
+      await audit.event({
+        type: "side_effect_recovery_start",
+        reason: "previous_attempt_changed_workspace_without_answer",
+      });
+    }
     await audit.saveArtifact(`workspace_snapshot_${trial.task_id}.json`, workspace.snapshot);
     await audit.event({ type: "prompt_assembled", prompt, instruction: trial.instruction });
 
@@ -288,12 +295,16 @@ export async function runTrialSession(options: {
 export async function shouldRunFinalAnswerRecovery(input: {
   answered: boolean;
   providerError?: string | undefined;
+  hasSideEffect?: boolean | undefined;
   auditPath: string;
 }): Promise<boolean> {
-  if (input.answered || input.providerError) {
+  if (input.answered) {
     return false;
   }
-  return auditLogHasSuccessfulSideEffect(input.auditPath);
+  if (input.providerError && input.hasSideEffect === false) {
+    return false;
+  }
+  return input.hasSideEffect ?? auditLogHasSuccessfulSideEffect(input.auditPath);
 }
 
 export async function runPromptWithFinalAnswerRecovery(options: {
@@ -327,7 +338,8 @@ export async function runPromptWithFinalAnswerRecovery(options: {
 
   await refreshAnsweredFromAudit(options);
   const providerError = options.getProviderError();
-  if (providerError && !options.getAnswered()) {
+  const hasSideEffect = await auditLogHasSuccessfulSideEffect(options.audit.jsonlPath);
+  if (providerError && !options.getAnswered() && !hasSideEffect) {
     throw new Error(providerError);
   }
 
@@ -339,6 +351,7 @@ export async function runPromptWithFinalAnswerRecovery(options: {
     (await shouldRunFinalAnswerRecovery({
       answered: options.getAnswered(),
       providerError,
+      hasSideEffect,
       auditPath: options.audit.jsonlPath,
     }));
 

@@ -65,7 +65,8 @@ Core loop: **investigate -> plan -> resolve outcome checks -> implement -> verif
 2. **Plan:** Use \`todo\` for the soft ordered plan. Use \`checklist\` for required checkpoints. Neither is task evidence or refs.
 3. **Resolve outcome checks:** Before selecting the final \`answer.outcome\`, load \`outcome-decision-checklist\` skill and complete its checklist substeps. Treat the first decisive blocker as the answer outcome.
 4. **Implement:** If any \`write\`, \`delete\`, \`mkdir\`, or \`move\` is required, call \`outcome\` after the outcome checklist and mutate only after \`OUTCOME_OK\`. Touch only files explicitly required by the task and workspace rules.
-5. **Verify:** Load \`self-review-gate\` skill, complete every self-review checklist substep with \`PASS\`, then call \`answer\` exactly once.
+5. **Verify:** Load \`self-review-gate\` skill and complete every self-review checklist substep with \`PASS\`.
+6. **Answer:** Call \`answer\` exactly once with the final message, outcome, and explicit refs. This is required for \`OUTCOME_OK\` and every non-OK outcome. The task is unfinished until \`answer\` succeeds.
 
 ## Checklist
 

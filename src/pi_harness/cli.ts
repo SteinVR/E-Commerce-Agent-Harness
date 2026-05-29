@@ -319,30 +319,65 @@ function createPlaygroundSuiteJob(config: HarnessConfig, suiteName: string, task
 
 function createSessionJob(config: HarnessConfig, runId: string, trialId: string): ScheduledJob<TrialRunOutcome> {
   let trial: TrialInfo | undefined;
+  let sideEffectRecovery = false;
+  let sideEffectRecoveryProfile: ProfileId | undefined;
   return {
     id: trialId,
     label: `session:${trialId}`,
     async run({ profileId, attempt }) {
       return withProxy(config, async (proxy) => {
         trial = trial ?? (await proxy.startTrial(trialId));
-        const outcome = await runOneAttempt(config, proxy, trial, profileId, `session_${runId}_attempt${attempt}`);
-        const retryReason = await retryReasonForAttempt(outcome);
-        if (retryReason) {
-          console.log(`retrying task=${trial.task_id} profile=${profileId} reason=${retryReason} elapsed=${formatElapsedMs(outcome.elapsedMs)}`);
+        const attemptTrial = sideEffectRecovery ? trialWithSideEffectRecoveryInstruction(trial) : trial;
+        const attemptProfileId = sideEffectRecoveryProfile ?? profileId;
+        const outcome = await runOneAttempt(
+          config,
+          proxy,
+          attemptTrial,
+          attemptProfileId,
+          `${sideEffectRecovery ? "session_side_effect_recovery" : "session"}_${runId}_attempt${attempt}`,
+          sideEffectRecovery,
+        );
+        const retryReason = await retryReasonForAttempt(outcome, { retryAfterSideEffect: true });
+        if (retryReason && (sideEffectRecovery || (await attemptNeedsSideEffectRecovery(outcome)))) {
+          sideEffectRecovery = true;
+          sideEffectRecoveryProfile = outcome.profileId;
         }
-        return schedulerResultForOutcome(outcome, retryReason);
+        if (retryReason) {
+          console.log(
+            `retrying task=${trial.task_id} profile=${outcome.profileId} reason=${retryReason} elapsed=${formatElapsedMs(outcome.elapsedMs)}`,
+          );
+        }
+        return schedulerResultForOutcome(outcome, retryReason, {
+          retryProfileId: sideEffectRecovery ? sideEffectRecoveryProfile : undefined,
+        });
       });
     },
+  };
+}
+
+function trialWithSideEffectRecoveryInstruction(trial: TrialInfo): TrialInfo {
+  return {
+    ...trial,
+    instruction: `${trial.instruction}
+
+SIDE-EFFECT RECOVERY:
+A previous attempt in this same trial changed task workspace data but did not submit a final answer.
+This retry is pinned to the same profile that made those changes.
+Inspect the existing workspace state first. Do not repeat mutations that are already present.
+If the task is already satisfied, complete the required self-review and call answer exactly once with OUTCOME_OK and explicit refs.
+If the task is not yet satisfied, continue only the missing work from the current workspace state, then self-review and call answer exactly once.`,
   };
 }
 
 function schedulerResultForOutcome<T extends TrialRunOutcome>(
   outcome: T,
   retryReason: string | undefined,
+  options: { retryProfileId?: ProfileId | undefined } = {},
 ): SchedulerJobResult<T> {
   return {
     value: outcome,
     ...(retryReason ? { retryReason, failureClass: failureClassForRetry(outcome, retryReason) } : {}),
+    ...(retryReason && options.retryProfileId ? { retryProfileId: options.retryProfileId } : {}),
     auditPath: outcome.auditPath,
     trialId: outcome.trialId,
     taskId: outcome.taskId,
@@ -436,10 +471,11 @@ async function runOneAttempt(
   trial: TrialInfo,
   profileId: ProfileId,
   label: string,
+  sideEffectRecovery = false,
 ): Promise<TrialRunOutcome> {
   const audit = new AuditLogger(config.runtimeLogsDir, `${label}_${trial.task_id}_${profileId}`);
   await audit.init();
-  return runTrialSession({ config, proxy, trial, profileId, audit });
+  return runTrialSession({ config, proxy, trial, profileId, audit, sideEffectRecovery });
 }
 
 async function requireHealthyProfiles(config: HarnessConfig, args: ParsedArgs): Promise<void> {
@@ -659,12 +695,19 @@ function auditOkField(event: Record<string, unknown> | undefined): boolean | und
   return typeof ok === "boolean" ? ok : undefined;
 }
 
-async function retryReasonForAttempt(outcome: TrialRunOutcome): Promise<string | undefined> {
+async function retryReasonForAttempt(
+  outcome: TrialRunOutcome,
+  options: { retryAfterSideEffect?: boolean | undefined } = {},
+): Promise<string | undefined> {
   const reason = retryReasonForCompletedAttempt(outcome);
-  if (!reason || !(await auditLogHasSuccessfulSideEffect(outcome.auditPath))) {
+  if (!reason || options.retryAfterSideEffect === true || !(await auditLogHasSuccessfulSideEffect(outcome.auditPath))) {
     return reason;
   }
   return undefined;
+}
+
+async function attemptNeedsSideEffectRecovery(outcome: TrialRunOutcome): Promise<boolean> {
+  return !!retryReasonForCompletedAttempt(outcome) && (await auditLogHasSuccessfulSideEffect(outcome.auditPath));
 }
 
 function retryReasonForCompletedAttempt(outcome: TrialRunOutcome): string | undefined {

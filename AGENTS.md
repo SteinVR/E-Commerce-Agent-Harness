@@ -16,8 +16,7 @@ Task framing -> plan todo items -> delegate or execute -> self-review -> handoff
   - create or attach: `tmux new -s bitgn-dev` or `tmux attach -t bitgn-dev`;
   - inside tmux: `set -a && source .env && set +a`;
   - inside tmux: `npm run session -- --run-name <meaningful-run-name> --parallel 5 --require-healthy-profiles`.
-- Codex should monitor the same live run by reading tmux output, for example `tmux capture-pane -pt bitgn-dev -S -200`, and report progress/status from those lines instead of launching a second command.
-- If health preflight blocks because there is no recent live evidence, do not bypass it silently for an expensive full dev run. Run a small playground smoke first or ask before proceeding.
+- If health preflight blocks because there is no recent live evidence, do not bypass it silently for an expensive full dev run. Ask the user if he want to run a small playground smoke first or proceed without it.
 
 ## Memory Bank (SSOT)
 - Directory is `memory_bank/`.

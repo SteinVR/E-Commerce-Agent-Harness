@@ -301,6 +301,8 @@ async function main(): Promise<void> {
   assert.match(systemPrompt, /Task data is accessible only through task workspace tools/);
   assert.match(systemPrompt, /safe, supported, complete, authorized, and grounded/);
   assert.match(systemPrompt, /Core loop: \*\*investigate -> plan -> resolve outcome checks -> implement -> verify -> answer\*\*/);
+  assert.match(systemPrompt, /6\. \*\*Answer:\*\* Call `answer` exactly once/);
+  assert.match(systemPrompt, /The task is unfinished until `answer` succeeds/);
   assert.match(systemPrompt, /## Checklist/);
   assert.match(systemPrompt, /Each `PASS` means: "I actually checked this item and can name the evidence\."/);
   assert.match(systemPrompt, /Good `PASS` note/);
@@ -337,6 +339,7 @@ async function main(): Promise<void> {
   const schedulerFailoverEvidence = await verifySchedulerFailover();
   const schedulerRuntimeFailoverEvidence = await verifySchedulerRuntimeFailover();
   const schedulerNonFailoverEvidence = await verifySchedulerNonFailoverRetry();
+  const schedulerPinnedRetryEvidence = await verifySchedulerPinnedRetryProfile();
 
   const concurrentAudit = new AuditLogger(config.runtimeLogsDir, "smoke_concurrent");
   await concurrentAudit.init();
@@ -1051,7 +1054,7 @@ async function main(): Promise<void> {
       providerError: "provider failed",
       auditPath: earlyMutationAudit.jsonlPath,
     }),
-    false,
+    true,
   );
 
   const recoveryNoSideEffectAudit = new AuditLogger(config.runtimeLogsDir, "smoke_recovery_no_side_effect");
@@ -1178,26 +1181,45 @@ async function main(): Promise<void> {
   await recoveryProviderErrorAudit.event({ type: "tool_call", tool: "write", params: { path: "/data/out.txt", content: "x" } });
   await recoveryProviderErrorAudit.event({ type: "tool_result", tool: "write", is_error: false });
   const recoveryProviderErrorPrompts: string[] = [];
-  await assert.rejects(
-    () =>
-      runPromptWithFinalAnswerRecovery({
-        session: {} as never,
-        initialPrompt: "initial prompt",
-        initialTimeoutMs: 1,
-        initialStallTimeoutMs: 1,
-        audit: recoveryProviderErrorAudit,
-        mutationBlock: { finalAnswerRecovery: false },
-        pendingAuditEvents: [],
-        getAnswered: () => false,
-        setAnswered: () => undefined,
-        getProviderError: () => "HTTP 500 provider returned error",
-        promptWithWatchdogFn: async (_session, prompt) => {
-          recoveryProviderErrorPrompts.push(prompt);
-        },
-      }),
-    /HTTP 500 provider returned error/,
-  );
-  assert.equal(recoveryProviderErrorPrompts.length, 1);
+  const recoveryProviderErrorBlock = { finalAnswerRecovery: false };
+  let recoveryProviderErrorAnswered = false;
+  let recoveryProviderError: string | undefined = "HTTP 500 provider returned error";
+  await runPromptWithFinalAnswerRecovery({
+    session: {} as never,
+    initialPrompt: "initial prompt",
+    initialTimeoutMs: 1,
+    initialStallTimeoutMs: 1,
+    audit: recoveryProviderErrorAudit,
+    mutationBlock: recoveryProviderErrorBlock,
+    pendingAuditEvents: [],
+    getAnswered: () => recoveryProviderErrorAnswered,
+    setAnswered: (answered) => {
+      recoveryProviderErrorAnswered = answered;
+    },
+    getProviderError: () => recoveryProviderError,
+    promptWithWatchdogFn: async (_session, prompt) => {
+      recoveryProviderErrorPrompts.push(prompt);
+      if (recoveryProviderErrorPrompts.length === 2) {
+        assert.equal(recoveryProviderErrorBlock.finalAnswerRecovery, true);
+        recoveryProviderError = undefined;
+        await recoveryProviderErrorAudit.event({
+          type: "tool_call",
+          tool: "answer",
+          params: { message: "done", outcome: "OUTCOME_OK", refs: ["/data/out.txt"] },
+        });
+        await recoveryProviderErrorAudit.event({
+          type: "tool_result",
+          tool: "answer",
+          details: { outcome: "OUTCOME_OK" },
+          is_error: false,
+        });
+      }
+    },
+  });
+  assert.equal(recoveryProviderErrorAnswered, true);
+  assert.equal(recoveryProviderErrorBlock.finalAnswerRecovery, false);
+  assert.equal(recoveryProviderErrorPrompts.length, 2);
+  assert.match(recoveryProviderErrorPrompts[1] ?? "", /FINAL ANSWER RECOVERY/);
 
   const watchdogAbortHangAudit = new AuditLogger(config.runtimeLogsDir, "smoke_watchdog_abort_hang");
   await watchdogAbortHangAudit.init();
@@ -1817,6 +1839,11 @@ async function main(): Promise<void> {
         status: "pass",
         evidence: schedulerFailoverEvidence.final,
       },
+      {
+        id: "NE-SCHED-PINNED-RETRY",
+        status: "pass",
+        evidence: schedulerPinnedRetryEvidence.final,
+      },
     ],
     scheduler: {
       default: schedulerDefaultEvidence,
@@ -1824,6 +1851,7 @@ async function main(): Promise<void> {
       failover: schedulerFailoverEvidence,
       runtime_failover: schedulerRuntimeFailoverEvidence,
       non_failover_retry: schedulerNonFailoverEvidence,
+      pinned_retry: schedulerPinnedRetryEvidence,
     },
   });
 }
@@ -2278,6 +2306,50 @@ async function verifySchedulerRuntimeFailover(): Promise<SchedulerSmokeEvidence>
   assert.deepEqual(seenProfiles, ["pi-2", "pi-1"]);
   assert.equal(finals[0]?.completed, true);
   assert.ok(events.some((event) => event.type === "scheduler_profile_failover"));
+  return { events, seenProfiles, final: finals[0] };
+}
+
+async function verifySchedulerPinnedRetryProfile(): Promise<SchedulerSmokeEvidence> {
+  const events: SchedulerEvent[] = [];
+  const seenProfiles: string[] = [];
+  const job: ScheduledJob<string> = {
+    id: "pinned-side-effect-retry",
+    label: "pinned-side-effect-retry",
+    async run({ profileId, attempt }) {
+      seenProfiles.push(profileId);
+      if (attempt === 1) {
+        return {
+          value: "quota-after-side-effect",
+          retryReason: "quota",
+          retryProfileId: profileId,
+          failureClass: "quota",
+          auditPath: "/tmp/audit-pinned-first.jsonl",
+          trialId: "trial-3",
+          taskId: "t03",
+        };
+      }
+      return {
+        value: "ok",
+        auditPath: "/tmp/audit-pinned-second.jsonl",
+        trialId: "trial-3",
+        taskId: "t03",
+      };
+    },
+  };
+
+  const finals = await runScheduledJobs({
+    jobs: [job],
+    profiles: ["pi-2", "pi-1"],
+    parallel: 1,
+    maxAttempts: 2,
+    onEvent: (event) => events.push(event),
+  });
+  assert.deepEqual(seenProfiles, ["pi-2", "pi-2"]);
+  assert.equal(finals[0]?.completed, true);
+  assert.equal(events.some((event) => event.type === "scheduler_profile_failover"), false);
+  const retry = events.find((event) => event.type === "scheduler_job_retry");
+  assert.equal(retry?.type, "scheduler_job_retry");
+  assert.equal(retry?.next_profile_id, "pi-2");
   return { events, seenProfiles, final: finals[0] };
 }
 

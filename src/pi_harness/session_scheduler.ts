@@ -14,6 +14,7 @@ export type SchedulerJobContext = {
 export type SchedulerJobResult<T> = {
   value: T;
   retryReason?: string | undefined;
+  retryProfileId?: ProfileId | undefined;
   failureClass?: FailureClass | undefined;
   auditPath?: string | undefined;
   trialId?: string | undefined;
@@ -185,11 +186,13 @@ async function runOneJob<T>(
   let lastError: string | undefined;
   let lastProfile = profileState.current;
   let lastFailureClass: FailureClass = "unknown";
+  let nextAttemptProfile: ProfileId | undefined;
   const retryReasons: string[] = [];
   const profileAttempts: SchedulerAttemptAttribution[] = [];
 
   while (attempt <= options.maxAttempts) {
-    const profileId = profileState.current;
+    const profileId = nextAttemptProfile ?? profileState.current;
+    nextAttemptProfile = undefined;
     lastProfile = profileId;
     await emit(options, {
       type: "scheduler_job_assigned",
@@ -265,6 +268,7 @@ async function runOneJob<T>(
       failure_class: lastFailureClass,
       next_profile_id: nextProfile,
     });
+    nextAttemptProfile = nextProfile;
     attempt += 1;
   }
 
@@ -300,6 +304,10 @@ async function nextProfileForRetry<T>(
   options: SchedulerOptions<T>,
   profileState: SchedulerProfileState,
 ): Promise<ProfileId | undefined> {
+  if (result.retryProfileId) {
+    return result.retryProfileId;
+  }
+
   const failureClass = result.failureClass ?? "unknown";
   if (!isProfileFailoverFailure(failureClass)) {
     return profileState.current;
