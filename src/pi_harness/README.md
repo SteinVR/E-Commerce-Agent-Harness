@@ -10,11 +10,9 @@ cli.ts
 ├── trial_lifecycle.ts
 ├── outcome_report.ts
 ├── session_runner.ts -> ../pi_extensions/*/tools.ts
-├── checklist_gate.ts
 ├── profile_rotation.ts
 ├── audit_log.ts
 ├── audit_validator.ts
-├── outcome_gate.ts
 ├── prompt_builder.ts
 ├── skill_registry.ts -> skills/*/SKILL.md
 ├── session_submission.ts
@@ -30,11 +28,9 @@ cli.ts
 - `outcome_report.ts` -- scored and left-open outcome attribution, report serialization, and trial-result audit appenders.
 - `session_runner.ts` -- creates per-trial workspaces, starts Pi sessions, installs the native system prompt, exposes task workspace and harness tools, and writes audit/session-state artifacts.
 - `bitgn_proxy_client.ts` -- typed JSONL client for the hidden Python BitGN proxy.
-- `checklist_gate.ts` -- in-memory ordered harness checkpoint state, evidence checks, and final-answer validation for the `checklist` tool.
 - `profile_rotation.ts` -- round-robin profile selection, grouping, and auth/quota/stall failure classification.
 - `audit_log.ts` -- prompt, tool, session, and context audit writer under `logs/runtime/`.
-- `audit_validator.ts` -- focused audit checks for prompt/resource proof, workspace-only context loading, forbidden tool exposure, and answer completion.
-- `outcome_gate.ts` -- procedural state machine for outcome-before-mutation and final answer consistency.
+- `audit_validator.ts` -- answer-only audit validation plus helpers for accepted answers and side-effect detection.
 - `prompt_builder.ts` -- monolithic system prompt and explicit user prompt assembly for trial agents.
 - `skill_registry.ts` -- loads harness-owned skill manifests and bodies for `load_skill`.
 - `session_submission.ts` -- guards official session submission until every trial has a valid outcome and clean audit.

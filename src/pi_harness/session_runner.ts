@@ -10,13 +10,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { createBitgnTrialTools } from "../pi_extensions/bitgn_trial_tools/tools.js";
-import { createChecklistTool } from "../pi_extensions/checklist/tools.js";
 import { createLoadSkillTool } from "../pi_extensions/harness_skills/tools.js";
 import { createTodoTool } from "../pi_extensions/todo/tools.js";
 import { snapshotTextFiles } from "../shared/fs.js";
 import { summarizeError } from "../shared/logging.js";
 import { type AuditLogger } from "./audit_log.js";
-import { ChecklistGate } from "./checklist_gate.js";
 import { createProfileAuthStorage } from "./codex_shared_auth.js";
 import {
   auditLogHasSuccessfulAnswer,
@@ -26,7 +24,6 @@ import {
 } from "./audit_validator.js";
 import { type BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { type HarnessConfig } from "./config.js";
-import { OutcomeGate } from "./outcome_gate.js";
 import { buildFinalAnswerRecoveryPrompt, buildNativeSystemPrompt, buildTrialPrompt } from "./prompt_builder.js";
 import { type ProfileId, profileRoot, profileSessionsDir } from "./profile_config.js";
 import { prepareWorkspace } from "./runtime_workspace.js";
@@ -34,7 +31,6 @@ import { loadDefaultSkillRegistry } from "./skill_registry.js";
 
 export const FINAL_ANSWER_RECOVERY_TIMEOUT_MS = 5 * 60 * 1000;
 export const FINAL_ANSWER_RECOVERY_STALL_TIMEOUT_MS = 5 * 60 * 1000;
-export const FINAL_ANSWER_RECOVERY_MUTATION_BLOCK_REASON = "mutation disabled during final-answer recovery";
 export const WATCHDOG_ABORT_GRACE_MS = 15_000;
 
 export type WatchdogTimeoutReason = "trial_timeout" | "stall_timeout";
@@ -66,10 +62,6 @@ export class PromptWatchdogError extends Error {
 export function isPromptWatchdogError(error: unknown): error is PromptWatchdogError {
   return error instanceof PromptWatchdogError;
 }
-
-export type FinalAnswerRecoveryMutationBlock = {
-  finalAnswerRecovery: boolean;
-};
 
 export type PromptWithWatchdogFn = (
   session: AgentSession,
@@ -109,7 +101,6 @@ export async function runTrialSession(options: {
   let sessionFile: string | undefined;
   let answered = false;
   let providerError: string | undefined;
-  const mutationBlock: FinalAnswerRecoveryMutationBlock = { finalAnswerRecovery: false };
   const pendingAuditEvents: Promise<void>[] = [];
 
   try {
@@ -161,21 +152,13 @@ export async function runTrialSession(options: {
     });
     await resourceLoader.reload();
 
-    const outcomeGate = new OutcomeGate();
-    const checklistGate = new ChecklistGate(audit);
-    await checklistGate.seed();
     const customTools = [
       createLoadSkillTool(skillRegistry, audit),
       ...createBitgnTrialTools({
         proxy,
         audit,
         harnessUrl: trial.harness_url,
-        outcomeGate,
-        checklistGate,
-        mutationBlockReason: () =>
-          mutationBlock.finalAnswerRecovery ? FINAL_ANSWER_RECOVERY_MUTATION_BLOCK_REASON : undefined,
       }),
-      createChecklistTool(audit, checklistGate),
       createTodoTool(audit),
     ];
     const toolNames = customTools.map((tool) => tool.name);
@@ -228,7 +211,6 @@ export async function runTrialSession(options: {
         initialTimeoutMs: config.trialTimeoutMs,
         initialStallTimeoutMs: config.stallTimeoutMs,
         audit,
-        mutationBlock,
         pendingAuditEvents,
         getAnswered: () => answered,
         setAnswered: (nextAnswered) => {
@@ -241,7 +223,7 @@ export async function runTrialSession(options: {
       await settleAuditEvents(pendingAuditEvents);
     }
 
-    const validation = await validateAuditLog(audit.jsonlPath, { includeSkillAudit: true });
+    const validation = await validateAuditLog(audit.jsonlPath);
     await audit.event({ type: "audit_validation", validation });
     return {
       trialId: trial.trial_id,
@@ -258,7 +240,7 @@ export async function runTrialSession(options: {
   } catch (error) {
     await audit.event({ type: "trial_error", error: summarizeError(error) });
     answered = answered || (await auditLogHasSuccessfulAnswer(audit.jsonlPath).catch(() => false));
-    const validation = await validateAuditLog(audit.jsonlPath, { includeSkillAudit: true }).catch(() => ({ ok: false, findings: [] }));
+    const validation = await validateAuditLog(audit.jsonlPath).catch(() => ({ ok: false, findings: [] }));
     return {
       trialId: trial.trial_id,
       taskId: trial.task_id,
@@ -301,10 +283,11 @@ export async function shouldRunFinalAnswerRecovery(input: {
   if (input.answered) {
     return false;
   }
-  if (input.providerError && input.hasSideEffect === false) {
+  const hasSideEffect = input.hasSideEffect ?? (await auditLogHasSuccessfulSideEffect(input.auditPath));
+  if (input.providerError && !hasSideEffect) {
     return false;
   }
-  return input.hasSideEffect ?? auditLogHasSuccessfulSideEffect(input.auditPath);
+  return true;
 }
 
 export async function runPromptWithFinalAnswerRecovery(options: {
@@ -313,7 +296,6 @@ export async function runPromptWithFinalAnswerRecovery(options: {
   initialTimeoutMs: number;
   initialStallTimeoutMs: number;
   audit: AuditLogger;
-  mutationBlock: FinalAnswerRecoveryMutationBlock;
   pendingAuditEvents: Promise<void>[];
   getAnswered: () => boolean;
   setAnswered: (answered: boolean) => void;
@@ -356,10 +338,9 @@ export async function runPromptWithFinalAnswerRecovery(options: {
     }));
 
   if (shouldRecover) {
-    options.mutationBlock.finalAnswerRecovery = true;
     await options.audit.event({
       type: "final_answer_recovery_start",
-      reason: initialPromptError ? "missing_answer_after_side_effect_watchdog" : "missing_answer_after_side_effect",
+      reason: initialPromptError ? "missing_answer_after_watchdog" : "missing_answer",
       timeout_ms: FINAL_ANSWER_RECOVERY_TIMEOUT_MS,
       stall_timeout_ms: FINAL_ANSWER_RECOVERY_STALL_TIMEOUT_MS,
     });
@@ -377,7 +358,6 @@ export async function runPromptWithFinalAnswerRecovery(options: {
       try {
         await refreshAnsweredFromAudit(options);
       } finally {
-        options.mutationBlock.finalAnswerRecovery = false;
         await settleAuditEvents(options.pendingAuditEvents);
         await options.audit.event({
           type: "final_answer_recovery_end",

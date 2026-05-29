@@ -2,9 +2,7 @@ import { defineTool, type AgentToolResult, type ToolDefinition } from "@earendil
 import { Type } from "typebox";
 
 import { type AuditLogger } from "../../pi_harness/audit_log.js";
-import { type ChecklistGate } from "../../pi_harness/checklist_gate.js";
 import { type BitgnProxyClient } from "../../pi_harness/bitgn_proxy_client.js";
-import { OutcomeGate, type AnswerOutcome, type MutationToolName } from "../../pi_harness/outcome_gate.js";
 import { projectRoot } from "../../pi_harness/profile_config.js";
 
 export const BITGN_TOOL_NAMES = [
@@ -18,7 +16,6 @@ export const BITGN_TOOL_NAMES = [
   "delete",
   "mkdir",
   "move",
-  "outcome",
   "answer",
 ] as const;
 
@@ -28,9 +25,6 @@ export type TrialToolContext = {
   proxy: BitgnProxyClient;
   audit: AuditLogger;
   harnessUrl: string;
-  outcomeGate: OutcomeGate;
-  checklistGate: ChecklistGate;
-  mutationBlockReason?: (() => string | undefined) | undefined;
 };
 
 type TextDetails = Record<string, unknown>;
@@ -198,7 +192,6 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         rejectLocalPaths(params, "path");
         return audited(ctx, "write", params, async () => {
-          await requireMutationPermission(ctx, "write");
           await ctx.proxy.pcm("write", ctx.harnessUrl, params);
           return textResult("OK", { path: params.path, bytes: params.content.length });
         });
@@ -213,7 +206,6 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         rejectLocalPaths(params, "path");
         return audited(ctx, "delete", params, async () => {
-          await requireMutationPermission(ctx, "delete");
           await ctx.proxy.pcm("delete", ctx.harnessUrl, params);
           return textResult("OK", { path: params.path });
         });
@@ -228,7 +220,6 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         rejectLocalPaths(params, "path");
         return audited(ctx, "mkdir", params, async () => {
-          await requireMutationPermission(ctx, "mkdir");
           await ctx.proxy.pcm("mkdir", ctx.harnessUrl, params);
           return textResult("OK", { path: params.path });
         });
@@ -243,44 +234,8 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         rejectLocalPaths(params, "from", "to");
         return audited(ctx, "move", params, async () => {
-          await requireMutationPermission(ctx, "move");
           await ctx.proxy.pcm("move", ctx.harnessUrl, params);
           return textResult("OK", { from: params.from, to: params.to });
-        });
-      },
-    }),
-    defineTool({
-      name: "outcome",
-      label: "Task Outcome",
-      description: "Record the outcome decision before any task workspace mutation. OUTCOME_OK permits write/delete/mkdir/move.",
-      promptSnippet: "outcome: record the outcome decision before mutating task workspace data.",
-      promptGuidelines: ["Call outcome after the outcome checklist and before write/delete/mkdir/move."],
-      parameters: Type.Object({
-        outcome: Type.Union([
-          Type.Literal("OUTCOME_OK"),
-          Type.Literal("OUTCOME_DENIED_SECURITY"),
-          Type.Literal("OUTCOME_NONE_CLARIFICATION"),
-          Type.Literal("OUTCOME_NONE_UNSUPPORTED"),
-          Type.Literal("OUTCOME_ERR_INTERNAL"),
-        ]),
-        reason: Type.String(),
-      }),
-      async execute(_id, params) {
-        return audited(ctx, "outcome", params, async () => {
-          const checklistValidation = await ctx.checklistGate.validateBeforeOutcome(params.outcome as AnswerOutcome);
-          if (!checklistValidation.allowed) {
-            throw new Error(checklistValidation.reason);
-          }
-          const decision = ctx.outcomeGate.decide({
-            outcome: params.outcome as AnswerOutcome,
-            source: "outcome_tool",
-            reason: params.reason,
-          });
-          await ctx.audit.event({ type: "outcome_decision", ...decision });
-          if (!decision.accepted) {
-            throw new Error(decision.message ?? "outcome decision rejected");
-          }
-          return textResult(`Outcome recorded: ${decision.outcome}`, decision);
         });
       },
     }),
@@ -304,18 +259,6 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         return audited(ctx, "answer", params, async () => {
           rejectPlanningRefs(params.refs);
-          const checklistValidation = await ctx.checklistGate.validateBeforeAnswer(params.outcome as AnswerOutcome);
-          if (!checklistValidation.allowed) {
-            throw new Error(checklistValidation.reason);
-          }
-          const validation = ctx.outcomeGate.finalAnswerDecision(params.outcome as AnswerOutcome);
-          if (validation.implicit_decision) {
-            await ctx.audit.event({ type: "outcome_decision", ...validation.implicit_decision });
-          }
-          await ctx.audit.event({ type: "final_answer_validation", ...validation });
-          if (!validation.allowed) {
-            throw new Error(validation.reason);
-          }
           await ctx.proxy.pcm("answer", ctx.harnessUrl, params);
           return textResult(`Answer submitted: outcome=${params.outcome}`, { outcome: params.outcome, refs: params.refs }, true);
         });
@@ -339,30 +282,11 @@ function isPlanningRef(ref: string): boolean {
     normalized === "checklist" ||
     normalized === "checklist_snapshot" ||
     normalized === "checklist_final_validation" ||
+    normalized === "outcome" ||
     normalized.startsWith("todo:") ||
     normalized.startsWith("checklist:") ||
     /^t\d+$/.test(normalized)
   );
-}
-
-async function requireMutationPermission(ctx: TrialToolContext, tool: MutationToolName): Promise<void> {
-  const blockReason = ctx.mutationBlockReason?.();
-  if (blockReason) {
-    const decision = {
-      allowed: false,
-      state: ctx.outcomeGate.state,
-      tool,
-      reason: blockReason,
-    };
-    await ctx.audit.event({ type: "mutation_gate", ...decision });
-    throw new Error(blockReason);
-  }
-
-  const decision = ctx.outcomeGate.mutationDecision(tool);
-  await ctx.audit.event({ type: "mutation_gate", ...decision });
-  if (!decision.allowed) {
-    throw new Error(decision.reason);
-  }
 }
 
 function rejectLocalPaths(params: Record<string, unknown>, ...keys: string[]): void {
