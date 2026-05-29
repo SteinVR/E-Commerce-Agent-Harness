@@ -47,8 +47,12 @@ async function main(): Promise<void> {
   const skills = await loadDefaultSkillRegistry();
   const systemPrompt = buildNativeSystemPrompt(skills.manifest());
   assert.match(systemPrompt, /decide outcome before acting/i);
+  assert.match(systemPrompt, /Run the verification skill `outcome-decision-checklist` before outcome-sensitive work/);
+  assert.match(systemPrompt, /Before calling `answer`, run the skill `self-review-gate`/);
   assert.match(systemPrompt, /outcome-decision-checklist/);
   assert.match(systemPrompt, /self-review-gate/);
+  assert.doesNotMatch(systemPrompt, /optional skill guidance/i);
+  assert.doesNotMatch(systemPrompt, /relevant verification skill/i);
   assert.doesNotMatch(systemPrompt, /\bchecklist\s*\(/i);
   assert.doesNotMatch(systemPrompt, /\boutcome\s*\(/i);
 
