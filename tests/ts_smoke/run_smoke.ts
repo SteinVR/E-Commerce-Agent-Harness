@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,7 +17,7 @@ import { createTodoTool } from "../../src/pi_extensions/todo/tools.js";
 
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "bitgn-pi-smoke-"));
-  const config = { ...harnessConfigFromEnv({}), logsDir: root };
+  const config = { ...harnessConfigFromEnv({}), logsDir: root, runtimeLogsDir: join(root, "runtime") };
   const activeTaskToolNames = BITGN_TOOL_NAMES as readonly string[];
 
   assert.ok(activeTaskToolNames.includes("answer"));
@@ -188,6 +188,12 @@ async function main(): Promise<void> {
   assert.equal(reported.sessionId, "session-1");
   assert.deepEqual(sessionSubmissionBlockers(["trial-1"], [reported]), ["left_open:t01:trial-1:missing_answer"]);
 
+  const recoveryAudit = new AuditLogger(join(root, "runtime"), "recovery_smoke_ablation_min_t01_pi-1");
+  await recoveryAudit.init();
+  await recoveryAudit.event({ type: "tool_result", tool: "answer", details: { outcome: "OUTCOME_OK" }, is_error: false });
+  await recoveryAudit.event({ type: "audit_validation", validation: { ok: true, findings: [] } });
+  await recoveryAudit.event({ type: "trial_result", score_available: false, score_detail: [], state: 3 });
+
   const originalConsoleLog = console.log;
   console.log = () => undefined;
   try {
@@ -214,6 +220,36 @@ async function main(): Promise<void> {
   const reportTsv = await readFile(join(root, "sessions", "smoke_ablation_min.tsv"), "utf8");
   assert.match(reportTsv, /closed\tclosure_reason\tsession_id\tsession_file\tprofile_attempts/);
   assert.match(reportTsv, /false\tmissing_answer\tsession-1\t\/tmp\/session-1\.json\t1:pi-1/);
+
+  const runManifest = JSON.parse(await readFile(join(root, "runs", "smoke_ablation_min", "manifest.json"), "utf8")) as {
+    report_id?: string;
+    task_count?: number;
+    attempt_count?: number;
+  };
+  assert.equal(runManifest.report_id, "smoke_ablation_min");
+  assert.equal(runManifest.task_count, 1);
+  assert.equal(runManifest.attempt_count, 2);
+
+  const taskSummary = JSON.parse(await readFile(join(root, "runs", "smoke_ablation_min", "tasks", "t01", "task-summary.json"), "utf8")) as {
+    final_status?: string;
+    attempts?: Array<{ audit_path?: string; kind?: string }>;
+  };
+  assert.equal(taskSummary.final_status, "recovered");
+  assert.equal(taskSummary.attempts?.[0]?.audit_path, audit.jsonlPath);
+  assert.equal(taskSummary.attempts?.[0]?.kind, "smoke");
+  assert.equal(taskSummary.attempts?.[1]?.audit_path, recoveryAudit.jsonlPath);
+  assert.equal(taskSummary.attempts?.[1]?.kind, "recovery");
+
+  const auditLink = await lstat(join(root, "runs", "smoke_ablation_min", "tasks", "t01", "attempt-1", "audit.jsonl"));
+  assert.equal(auditLink.isSymbolicLink(), true);
+  const recoveryLink = await lstat(join(root, "runs", "smoke_ablation_min", "tasks", "t01", "recovery-1", "audit.jsonl"));
+  assert.equal(recoveryLink.isSymbolicLink(), true);
+  const slimTrace = await readFile(join(root, "runs", "smoke_ablation_min", "tasks", "t01", "attempt-1", "trace.slim.jsonl"), "utf8");
+  assert.match(slimTrace, /"type":"trial_start"/);
+  assert.match(slimTrace, /"type":"agent_end"/);
+  const recoveryTrace = await readFile(join(root, "runs", "smoke_ablation_min", "tasks", "t01", "recovery-1", "trace.slim.jsonl"), "utf8");
+  assert.match(recoveryTrace, /"type":"audit_validation"/);
+  assert.match(recoveryTrace, /"type":"trial_result"/);
 }
 
 main().catch((error) => {

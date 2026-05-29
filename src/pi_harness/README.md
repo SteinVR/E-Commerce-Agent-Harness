@@ -25,7 +25,7 @@ cli.ts
 - `cli.ts` -- user-facing `benchmark`, `playground`, `playground-suite`, `session`, `submit`, `probe-session`, and `profile-health` commands.
 - `session_scheduler.ts` -- session-count job queue with default five-way concurrency, retry events, and recoverable infrastructure/profile standby failover.
 - `trial_lifecycle.ts` -- closure-safety rules that prevent `endTrial` after failed or unsafe attempts.
-- `outcome_report.ts` -- scored and left-open outcome attribution, report serialization, and trial-result audit appenders.
+- `outcome_report.ts` -- scored and left-open outcome attribution, legacy report serialization, run-centric `logs/runs/<report-id>/` indexes, and trial-result audit appenders.
 - `session_runner.ts` -- creates per-trial workspaces, starts Pi sessions, installs the native system prompt, exposes task workspace and harness tools, and writes audit/session-state artifacts.
 - `bitgn_proxy_client.ts` -- typed JSONL client for the hidden Python BitGN proxy.
 - `profile_rotation.ts` -- round-robin profile selection, grouping, and auth/quota/stall failure classification.

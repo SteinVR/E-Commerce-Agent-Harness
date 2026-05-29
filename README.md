@@ -340,7 +340,7 @@ Closure-safe attempt требует:
 
 Если это не выполнено, harness не вызывает `endTrial`. Он пишет `trial_closure_skipped`, сохраняет artifacts и оставляет trial открытым.
 
-`src/pi_harness/outcome_report.ts` собирает scored и left-open outcomes, пишет JSON/TSV reports в `logs/sessions/` и форматирует console output.
+`src/pi_harness/outcome_report.ts` собирает scored и left-open outcomes, пишет legacy JSON/TSV reports в `logs/sessions/`, строит run-centric index под `logs/runs/<report-id>/` и форматирует console output.
 
 `src/pi_harness/session_submission.ts` блокирует submit, если:
 
@@ -380,7 +380,8 @@ docs/                    # Справочная документация: compet
 memory_bank/             # Project SSOT: architecture, state, specs, task journals
 tests/                   # TS smoke и Python proxy protocol tests
 logs/runtime/            # Per-attempt audit logs and artifacts
-logs/sessions/           # Session/playground-suite reports
+logs/runs/               # Run-centric reports, task summaries, slim traces, artifact links
+logs/sessions/           # Legacy flat session/playground-suite reports
 workspaces/              # Временные per-trial workspaces
 .pi/profiles/            # Pi OAuth profiles, settings, sessions, ignored auth.json
 ```
@@ -398,11 +399,20 @@ workspaces/              # Временные per-trial workspaces
 
 Основные места:
 
+- `logs/runs/<run-id>/manifest.json` - главный вход для разбора run.
+- `logs/runs/<run-id>/summary.json` - компактная сводка score/closed/left-open/errors.
+- `logs/runs/<run-id>/outcomes.tsv` - таблица outcomes по задачам.
+- `logs/runs/<run-id>/scheduler.jsonl` - события scheduler: assign/retry/completed.
+- `logs/runs/<run-id>/blockers.json` - задачи, которые в исходном report не закрылись, не ответили, упали или имеют audit findings; если была post-run recovery, это видно по `final_status: "recovered"`.
+- `logs/runs/<run-id>/tasks/<task-id>/task-summary.json` - главный вход для разбора конкретной задачи.
+- `logs/runs/<run-id>/tasks/<task-id>/attempt-<n>/trace.slim.jsonl` - короткая диагностическая трасса attempt без полного noisy audit.
+- `logs/runs/<run-id>/tasks/<task-id>/recovery-<n>/trace.slim.jsonl` - post-run recovery attempt, если он был найден в runtime logs.
+- `logs/runs/<run-id>/tasks/<task-id>/attempt-<n>/artifact-links.json` - ссылки на raw artifacts.
 - `logs/runtime/<label>/audit.jsonl` - главный audit одной attempt.
 - `logs/runtime/<label>/pi_session_state_<task>.json` - сохраненное состояние Pi session.
 - `logs/runtime/<label>/workspace_snapshot_<task>.json` - snapshot workspace до run.
 - `logs/runtime/<label>/workspace_after_<task>.json` - snapshot workspace после run.
-- `logs/sessions/*.json` и `logs/sessions/*.tsv` - reports по `playground-suite` и `session`.
+- `logs/sessions/*.json` и `logs/sessions/*.tsv` - legacy flat reports по `playground-suite` и `session`.
 - `.pi/profiles/<profile>/sessions/` - Pi native session files.
 
 Workspace директории создаются под `workspaces/` и после attempt cleanup'ятся, но snapshots и Pi session state остаются в logs.
