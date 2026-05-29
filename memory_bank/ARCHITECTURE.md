@@ -56,8 +56,10 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 - Keep skills harness-owned, not task data.
 - Load skills lazily from a compact manifest.
 - Do not preload unrelated domain skills.
-- Load outcome decisions at the point of need.
-- Enforce procedural rules with runtime hooks and gates.
+- Use the Native SystemPrompt as the main behavioral guide.
+- Make accepted `answer` the hard completion contract.
+- Keep completion validation simple: missing accepted `answer` is the blocking audit failure.
+- Keep `todo` as a soft Codex-like planning tool, independent from task evidence, mutation permission, and answer validity.
 
 #### Native Environment
 
@@ -79,12 +81,13 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 
 #### Trial Lifecycle Safety
 
-- `endTrial` is a scoring/closure operation and must only run after a closure-safe attempt: accepted `answer`, clean audit validation, and no provider/profile/runtime error.
+- `endTrial` is a scoring/closure operation and must only run after a closure-safe attempt: accepted `answer`, answer-only audit success, and no provider/profile/runtime error.
+- Missing accepted `answer` should first trigger same-agent final-answer recovery, asking the current agent to submit `answer`.
 - If a profile, quota, auth, server/runtime, stall, provider, or unknown attempt error occurs, the trial must be left open and the run must not be submitted.
 - Failed or unsafe attempts must preserve enough state for post-mortem or manual recovery: audit path, workspace snapshots, Pi session ID/file path, and a persisted Pi session-state artifact.
 - Session and playground-suite reports must retain unsafe final attempts as left-open outcomes with closure reason, scheduler attempt attribution, audit path, Pi session ID, and Pi session file path; reporting must not silently drop an unclosed trial.
-- Retries may continue from the same open trial when safe. If retrying would risk duplicating already-applied task side effects, the harness must stop retrying that trial, leave it open, log `trial_closure_skipped`, and block run submission.
-- `submitRun` must not be forced by default. Submission is allowed only after every expected trial has a closure-safe scored outcome and clean audit.
+- Retries/failover are allowed after failed recovery or provider/profile/runtime failure; missing answer itself should not immediately abandon the current agent state.
+- `submitRun` must not be forced by default. Submission is allowed only after every expected trial has a closure-safe scored outcome and answer-only audit success.
 - Harness timeouts must not be shorter than 20 minutes per trial. Any stall watchdog default or configured floor must be at least that baseline unless the user explicitly approves a lower competition-mode timeout.
 
 ---
@@ -110,7 +113,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
    - competition-specific Pi Harness system prompt,
    - compact task workspace tool surface,
    - harness-owned skills,
-   - harness tools such as internal todo,
+   - support tools such as Codex-like internal todo and lazy skill loading,
    - no local shell/file tools for task data.
 6. Agent solves the task using native trial tools and must finish through the native `answer` tool.
 7. Harness ends the trial only after a closure-safe attempt; otherwise it leaves the trial open, preserves agent state, writes logs, and blocks submission.
@@ -132,7 +135,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 
 Current project evidence shows BitGN ConnectRPC packages are readily available in Python. A clean npm/TypeScript BitGN client was not found during kickoff research. Therefore the first implementation should keep BitGN RPC in Python and expose it to Pi as a hidden proxy process. This is acceptable because the agent does not see or call shell commands; the proxy is an implementation detail behind first-class Pi tools.
 
-Rewriting BitGN protocol bindings in TypeScript is deferred until the dev loop works.
+TypeScript BitGN protocol bindings are deferred until the dev loop works.
 
 ---
 
@@ -157,9 +160,19 @@ The initial PCM tool surface is:
 | `mkdir` | Create a task workspace directory. |
 | `move` | Move or rename a task workspace path. |
 | `answer` | Submit final task answer, outcome, and refs. |
-| `checklist` | Maintain the harness-owned ordered checkpoint list for mandatory procedural evidence. |
 
 These names intentionally overlap with familiar file-operation verbs. The trial agent should not receive Pi built-in `read`, `write`, `grep`, `find`, `ls`, or `bash` for solving BitGN tasks, because those would target the local workspace and recreate the old "local vs remote" confusion.
+
+### Support Tools
+
+The support tool surface is intentionally small:
+
+| Tool | Purpose |
+|------|---------|
+| `todo` | Maintain a soft ordered plan similar to Codex `update_plan`. |
+| `load_skill` | Load harness-owned skill instructions lazily from the manifest. |
+
+The agent submits the outcome through `answer.outcome`.
 
 ### Tool Boundary Rules
 
@@ -170,6 +183,7 @@ These names intentionally overlap with familiar file-operation verbs. The trial 
 - Tool results should be formatted for direct reasoning, but details should retain structured data for logs.
 - Unsupported runtime operations return explicit tool errors rather than silently falling back.
 - `answer` is the only successful completion path for a trial.
+- Basic `answer.refs` validation rejects planning/support refs.
 
 ### Local Python Support
 
@@ -206,7 +220,7 @@ Responsibilities:
 Registers the trial tools in Pi.
 
 Responsibilities:
-- expose `context`, `tree`, `list`, `read`, `search`, `find`, `write`, `delete`, `mkdir`, `move`, `answer`, `checklist`,
+- expose `context`, `tree`, `list`, `read`, `search`, `find`, `write`, `delete`, `mkdir`, `move`, and `answer`,
 - validate arguments with strict schemas,
 - normalize path arguments where useful,
 - attach prompt snippets/guidelines that name each tool explicitly,
@@ -217,9 +231,30 @@ Responsibilities:
 Provides the agent's internal todo tool.
 
 Responsibilities:
-- let the agent create/list/update todos during a task,
-- store todo state in Pi session entries,
-- keep todo use independent from task file mutations.
+- let the agent submit a full ordered plan during a task,
+- support `pending`, `in_progress`, and `completed` statuses with at most one `in_progress` item,
+- log todo snapshots for observability,
+- keep todo use independent from task file mutations, answer validity, and audit success.
+
+### Skill Loader
+
+Provides lazy access to harness-owned skills.
+
+Responsibilities:
+- expose a compact skill manifest to the agent,
+- load skill bodies only when requested,
+- keep skills as guidance rather than runtime blockers,
+- provide outcome-selection and self-review guidance through harness-owned skill bodies.
+
+### Audit And Recovery
+
+Owns completion validation and recovery.
+
+Responsibilities:
+- detect whether a native `answer` was accepted,
+- report missing accepted `answer` as the only blocking audit failure,
+- run same-agent final-answer recovery when `answer` is missing,
+- keep non-completion diagnostics as observability rather than run blockers.
 
 ### Runtime Template
 
@@ -238,7 +273,7 @@ Responsibilities:
 - map profile names to Pi auth storage paths,
 - rotate profile groups,
 - detect auth/quota/runtime/server/stall failures,
-- support mid-trial watchdog-based re-dispatch instead of only between-trial retry.
+- support standby failover after failed recovery or recoverable provider/profile/runtime failures.
 
 ---
 
@@ -253,7 +288,6 @@ src/
 │   └── skills/                 # Harness-owned split skill bodies
 ├── pi_extensions/
 │   ├── bitgn_trial_tools/       # Native BitGN tool extension
-│   ├── checklist/              # Harness checklist extension
 │   ├── harness_skills/          # load_skill harness extension
 │   └── todo/                    # Internal todo extension
 ├── bitgn_proxy/                 # Python BitGN RPC proxy
@@ -264,7 +298,7 @@ src/
 tests/
 ├── proxy/                       # Python proxy tests with mocked clients
 ├── tools/                       # Tool schema/format tests
-└── smoke/                       # Playground/dev smoke tests
+└── smoke/                       # Minimal playground/session smoke tests
 ```
 
 The exact physical layout may be adjusted during W1B if Pi package discovery imposes a clearer convention.
@@ -277,6 +311,7 @@ The exact physical layout may be adjusted during W1B if Pi package discovery imp
 - **TrialInfo:** trial id, task id, instruction, harness URL, harness type.
 - **TrialToolCall:** tool name, arguments, result summary, duration, error.
 - **TrialOutcome:** task id, score, attempts, duration, exit/error state.
+- **AuditValidation:** answer-only validation result; missing accepted `answer` is the only blocking audit finding.
 - **Profile:** profile id, auth storage path, exhaustion state.
 - **RunSummary:** run id, task outcomes, average score, logs paths.
 
@@ -285,10 +320,10 @@ The exact physical layout may be adjusted during W1B if Pi package discovery imp
 ## 9. Non-Goals and Boundaries
 
 - No prod benchmark optimization before the dev loop is reliable.
-- No full TypeScript BitGN RPC rewrite in the first milestone.
+- No full TypeScript BitGN RPC implementation in the first milestone.
 - No multi-agent task-solving architecture in the first milestone.
-- No prompt/skill refactor before a whole-AGENTS.md baseline exists.
 - No manual human decisions during leaderboard-style runs.
+- No broad smoke-test matrix as an architecture requirement; keep contract tests focused on the runtime completion path.
 
 ---
 
@@ -300,6 +335,9 @@ The exact physical layout may be adjusted during W1B if Pi package discovery imp
 | Native interface | Trial agent solves using Pi custom tools, not shell `bitgn` commands. |
 | Baseline inheritance | Old AGENTS.md runs as one file first; only CLI tool references are mechanically rewritten to native tools. |
 | Workspace isolation | Every trial gets a fresh generated workspace. |
+| Completion audit | Blocking audit only fails missing accepted `answer`. |
+| Final answer recovery | Missing accepted `answer` triggers same-agent recovery before retry/failover. |
+| Todo compatibility | Internal todo behaves like a Codex-style soft ordered plan. |
 | Auth/profile handling | Multiple ChatGPT OAuth profiles can be selected and rotated. |
 | Observability | Per-trial prompts, tool calls, answers, score details, and errors are logged. |
 | Failure handling | Auth/quota/runtime/server/stall failures are detected clearly, unsafe trials are left open, agent state is preserved, and recoverable infrastructure failures can fail over to another profile. |
@@ -310,8 +348,10 @@ The exact physical layout may be adjusted during W1B if Pi package discovery imp
 
 - **Fail-fast:** Contradictory runtime state should fail loudly.
 - **One visible task interface:** trial tools are the only way to access remote task data.
+- **Answer-only hard audit:** missing accepted `answer` is the only blocking audit finding.
 - **Structured logs:** prefer JSON/JSONL with stable keys.
 - **Prompt changes require measurement:** any AGENTS.md or skill edit should be followed by targeted dev runs.
+- **Minimal runtime tests:** verify core contracts around tool surface, answer submission, recovery, todo shape, and reporting.
 - **Compare against baseline:** preserve enough logs to compare Pi-native behavior with old Codex CLI behavior.
 - **No secret leakage:** OAuth files and BitGN API keys must never enter workspaces, logs, or git.
 - **Local docs:** `src/` and meaningful implementation subdirectories should have README maps once created. Runtime templates and generated workspaces must not receive README maps unless explicitly required by the runtime contract.
