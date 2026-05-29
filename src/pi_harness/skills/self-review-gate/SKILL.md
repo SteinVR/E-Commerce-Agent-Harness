@@ -15,10 +15,11 @@ This skill is the final self-review pass before `answer`. It catches mistakes af
 Use it after:
 
 - the outcome decision is resolved;
+- the accepted `mutation_plan` is complete, if mutations are needed;
 - required mutations are complete, if any;
 - a non-OK refusal path is chosen, if any.
 
-Use `todo` to make the review explicit. This is guidance, not a harness audit blocker: the hard completion contract is still the final `answer` call.
+Use `todo` to make the review explicit. The hard completion contract is still the final `answer` call, but mutation permission and final outcome consistency are enforced by the accepted `outcome` decision and accepted `mutation_plan`.
 
 ## How To Use
 
@@ -37,7 +38,7 @@ Use `todo` to make the review explicit. This is guidance, not a harness audit bl
 
 3. Mark an item `completed` only when you have concrete evidence. The evidence should be a file path, rule, source record, side-effect list, final payload field, or explicit "not applicable" reason.
 
-4. If a review item finds a problem, fix it if safe. If it cannot be fixed safely, switch to the correct non-OK `answer.outcome`.
+4. If a review item finds a problem, fix it if safe. If it cannot be fixed safely, call `outcome` with the correct non-OK code and use the same `answer.outcome`.
 
 5. After all six items are completed, make one final judgment: does the final answer still match the whole task and all information discovered during the attempt? If yes, call `answer` exactly once.
 
@@ -91,13 +92,13 @@ Re-read task instruction and confirmed the requested output is only the invoice 
 
 **Rule:** Every mutation must be explicitly required and permitted.
 
-**Apply:** List every task file created, modified, moved, or deleted in this attempt. Re-read changed files if needed. Confirm each side effect matches the task, workspace rules, and recorded `OUTCOME_OK` decision. If reporting a non-OK outcome, confirm zero task file mutations occurred.
+**Apply:** List every task file created, modified, moved, or deleted in this attempt. Re-read changed files if needed. Confirm each side effect matches the task, workspace rules, recorded `OUTCOME_OK` decision, and accepted `mutation_plan`. If reporting a non-OK outcome, confirm zero task file mutations occurred.
 
-**Evidence:** Name the mutated files and why each was required, or state that no task files were mutated.
+**Evidence:** Name the mutated files, the matching `mutation_plan` operation, and why each was required; or state that no task files were mutated.
 
-**Problem path:** If a required mutation is missing and the outcome remains `OUTCOME_OK`, go back through the outcome/mutation flow. If an unsafe or unsupported mutation occurred, stop and report the safest truthful outcome; do not hide the side effect.
+**Problem path:** If a required mutation is missing and the outcome remains `OUTCOME_OK`, go back through the outcome/mutation_plan/mutation flow. If an unsafe or unsupported mutation occurred, stop and report the safest truthful outcome; do not hide the side effect.
 
-**Common mistake:** Assuming a reverted mutation no longer matters. Successful mutation calls are still side effects.
+**Common mistake:** Assuming a reverted mutation no longer matters, or assuming `OUTCOME_OK` permits side effects that were never named in `mutation_plan`. Successful mutation calls are still side effects.
 
 ### 5. `self-review-refs` -- Refs Completeness
 
@@ -119,7 +120,7 @@ Re-read task instruction and confirmed the requested output is only the invoice 
 
 **Evidence:** State the final message format and outcome code you will submit.
 
-**Problem path:** Fix the message or outcome if safe. If the correct outcome changed, return to the matching outcome path and then redo self-review.
+**Problem path:** Fix the message or outcome if safe. If the correct outcome changed, call `outcome` with the new accurate code, return to the matching outcome path, and then redo self-review.
 
 **Common mistake:** Adding helpful explanation when the task requested only a value, or submitting `OUTCOME_OK` after a decisive blocker was found.
 

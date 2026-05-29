@@ -6,4 +6,4 @@ tools.ts -> ../../pi_harness/bitgn_proxy_client.ts
 ```
 
 ## Scripts
-- `tools.ts` -- TypeBox schemas and Pi custom tool definitions for PCM runtime operations and final `answer` submission.
+- `tools.ts` -- TypeBox schemas and Pi custom tool definitions for PCM runtime operations, `outcome` recording, `mutation_plan` side-effect gating, and final `answer` submission.

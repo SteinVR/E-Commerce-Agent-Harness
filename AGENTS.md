@@ -37,11 +37,9 @@ Task framing -> plan todo items -> delegate or execute -> self-review -> handoff
 
 
 ## Question conventions
-- Do only what the user explicitly asked for. Do not make corrections, implement changes, run broader workflows, or expand scope unless the user asked for that work.
 - If something needs attention but the user did not specify what to do with it, call the question tool before proceeding.
 - If the user asks you to think, give an opinion, or answer a question, provide a thoughtful answer and opinion only. Do not make edits, implementations, or other changes unless explicitly requested.
 - If the request appears to be missing details, constraints, or decisions that can change the work, call the question tool before proceeding. Do not silently fill critical gaps.
-- If you want to do more than the user directly asked, call the question tool before expanding scope.
 - Do not treat obvious supporting actions required to complete the requested task as scope expansion.
 
 ## Context conventions

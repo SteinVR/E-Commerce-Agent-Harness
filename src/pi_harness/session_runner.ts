@@ -24,13 +24,18 @@ import {
 } from "./audit_validator.js";
 import { type BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { type HarnessConfig } from "./config.js";
+import { MutationPlanGate } from "./mutation_plan_gate.js";
+import { OutcomeReasoningGuard } from "./outcome_reasoning_guard.js";
+import { OutcomeGate } from "./outcome_gate.js";
 import { buildFinalAnswerRecoveryPrompt, buildNativeSystemPrompt, buildTrialPrompt } from "./prompt_builder.js";
 import { type ProfileId, profileRoot, profileSessionsDir } from "./profile_config.js";
 import { prepareWorkspace } from "./runtime_workspace.js";
+import { SkillGate } from "./skill_gate.js";
 import { loadDefaultSkillRegistry } from "./skill_registry.js";
 
 export const FINAL_ANSWER_RECOVERY_TIMEOUT_MS = 5 * 60 * 1000;
 export const FINAL_ANSWER_RECOVERY_STALL_TIMEOUT_MS = 5 * 60 * 1000;
+export const FINAL_ANSWER_RECOVERY_MUTATION_BLOCK_REASON = "mutation disabled during final-answer recovery";
 export const WATCHDOG_ABORT_GRACE_MS = 15_000;
 
 export type WatchdogTimeoutReason = "trial_timeout" | "stall_timeout";
@@ -71,6 +76,10 @@ export type PromptWithWatchdogFn = (
   audit: AuditLogger,
 ) => Promise<void>;
 
+export type FinalAnswerRecoveryMutationBlock = {
+  finalAnswerRecovery: boolean;
+};
+
 export type TrialRunOutcome = {
   trialId: string;
   taskId: string;
@@ -101,6 +110,7 @@ export async function runTrialSession(options: {
   let sessionFile: string | undefined;
   let answered = false;
   let providerError: string | undefined;
+  const mutationBlock: FinalAnswerRecoveryMutationBlock = { finalAnswerRecovery: false };
   const pendingAuditEvents: Promise<void>[] = [];
 
   try {
@@ -152,12 +162,22 @@ export async function runTrialSession(options: {
     });
     await resourceLoader.reload();
 
+    const outcomeGate = new OutcomeGate();
+    const mutationPlanGate = new MutationPlanGate();
+    const reasoningGuard = new OutcomeReasoningGuard();
+    const skillGate = new SkillGate();
     const customTools = [
-      createLoadSkillTool(skillRegistry, audit),
+      createLoadSkillTool(skillRegistry, audit, skillGate),
       ...createBitgnTrialTools({
         proxy,
         audit,
         harnessUrl: trial.harness_url,
+        outcomeGate,
+        mutationPlanGate,
+        reasoningGuard,
+        skillGate,
+        mutationBlockReason: () =>
+          mutationBlock.finalAnswerRecovery ? FINAL_ANSWER_RECOVERY_MUTATION_BLOCK_REASON : undefined,
       }),
       createTodoTool(audit),
     ];
@@ -195,6 +215,10 @@ export async function runTrialSession(options: {
     await audit.saveArtifact(`system_prompt_${trial.task_id}.json`, { system_prompt: session.systemPrompt });
 
     const unsubscribe = session.subscribe((event) => {
+      const blocker = reasoningGuard.observeSessionEvent(event);
+      if (blocker) {
+        pendingAuditEvents.push(audit.event({ type: "outcome_reasoning_blocker", ...blocker }));
+      }
       if (event.type === "message_end") {
         providerError = providerErrorFromMessage(event.message) ?? providerError;
       }
@@ -211,6 +235,7 @@ export async function runTrialSession(options: {
         initialTimeoutMs: config.trialTimeoutMs,
         initialStallTimeoutMs: config.stallTimeoutMs,
         audit,
+        mutationBlock,
         pendingAuditEvents,
         getAnswered: () => answered,
         setAnswered: (nextAnswered) => {
@@ -296,6 +321,7 @@ export async function runPromptWithFinalAnswerRecovery(options: {
   initialTimeoutMs: number;
   initialStallTimeoutMs: number;
   audit: AuditLogger;
+  mutationBlock?: FinalAnswerRecoveryMutationBlock | undefined;
   pendingAuditEvents: Promise<void>[];
   getAnswered: () => boolean;
   setAnswered: (answered: boolean) => void;
@@ -344,6 +370,9 @@ export async function runPromptWithFinalAnswerRecovery(options: {
       timeout_ms: FINAL_ANSWER_RECOVERY_TIMEOUT_MS,
       stall_timeout_ms: FINAL_ANSWER_RECOVERY_STALL_TIMEOUT_MS,
     });
+    if (options.mutationBlock) {
+      options.mutationBlock.finalAnswerRecovery = true;
+    }
     try {
       await promptRunner(
         options.session,
@@ -363,6 +392,9 @@ export async function runPromptWithFinalAnswerRecovery(options: {
           type: "final_answer_recovery_end",
           answered: options.getAnswered(),
         });
+        if (options.mutationBlock) {
+          options.mutationBlock.finalAnswerRecovery = false;
+        }
       }
     }
   }
