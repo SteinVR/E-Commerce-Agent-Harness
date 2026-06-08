@@ -1,6 +1,6 @@
 # Pi Harness
 
-Project-local Pi setup, OAuth profile management, orchestration, audit logging, and Pi session execution live here.
+Project-local Pi setup, provider/profile management, orchestration, audit logging, and Pi session execution live here.
 
 ## Script Graph
 ```text
@@ -28,6 +28,7 @@ cli.ts
 - `outcome_report.ts` -- scored and left-open outcome attribution, legacy report serialization, run-centric `logs/runs/<report-id>/` indexes, and trial-result audit appenders.
 - `session_runner.ts` -- creates per-trial workspaces, starts Pi sessions, installs the native system prompt, exposes task workspace and harness tools, and writes audit/session-state artifacts.
 - `bitgn_proxy_client.ts` -- typed JSONL client for the hidden Python BitGN proxy.
+- `provider_auth.ts` -- provider-aware auth storage selection for default OpenCode Go and legacy OpenAI Codex.
 - `profile_rotation.ts` -- round-robin profile selection, grouping, and auth/quota/stall failure classification.
 - `audit_log.ts` -- prompt, tool, session, and context audit writer under `logs/runtime/`.
 - `audit_validator.ts` -- answer-only audit validation plus helpers for accepted answers and side-effect detection.
@@ -35,20 +36,22 @@ cli.ts
 - `skill_registry.ts` -- loads harness-owned skill manifests and bodies for `load_skill`.
 - `session_submission.ts` -- guards official session submission until every trial has a valid outcome and clean audit.
 - `runtime_workspace.ts` -- copies the committed native-tool runtime template into per-trial workspaces.
-- `profile_cli.ts` -- profile setup, OAuth status, login, auth-phase, and direct `pi` wrapper commands.
+- `profile_cli.ts` -- profile setup, status, doctor, legacy Codex login/auth-phase, and direct `pi` wrapper commands.
 - `profile_config.ts` -- profile paths and model/provider defaults.
 
-Profiles are stored under `.pi/profiles/pi-1` through `.pi/profiles/pi-6`.
-Each profile has its own `PI_CODING_AGENT_DIR`, `settings.json`, `sessions/`, and ignored `auth.json`.
-PI profile runtime auth defaults to shared Codex auth (`PI_SHARED_CODEX_AUTH=1`): the harness reads the mapped Codex `auth.json` instead of creating a separate PI OAuth grant. Default mapping is `pi-1 -> ~/.codex`, `pi-2 -> ~/.codex-profiles/1`, `pi-3 -> ~/.codex-profiles/2`, then `pi-4..pi-6 -> ~/.codex-profiles/3..5`. Override a profile with `PI_CODEX_HOME_PI_2=/path/to/codex-home`, or set `PI_SHARED_CODEX_AUTH=0` to use local PI OAuth.
-`profiles:setup` also writes `.pi/profiles/pi-N/models.json` with an `openai-codex.apiKey` shell command that reads the access token from the mapped Codex profile. This keeps raw `npm run pi:profile -- pi-N -- ...` on shared Codex auth without storing a PI refresh token.
-The active harness default order is `pi-3`, `pi-2`, `pi-1`. `pi-3` is the primary profile; `pi-2` and then `pi-1` are standby failover profiles.
+The default provider is `opencode-go` with model `deepseek-v4-pro`; auth comes from `OPENCODE_API_KEY` in the environment. It uses one shared runtime under `.pi/opencode`; it does not use `pi-*` profiles.
+Legacy Codex profiles are stored under `.pi/profiles/pi-1` through `.pi/profiles/pi-6`.
+Each Codex profile has its own `PI_CODING_AGENT_DIR`, `settings.json`, `sessions/`, and ignored `auth.json`.
+Set `PI_PROVIDER=openai-codex` to use the legacy Codex path with model `gpt-5.4-mini`.
+Legacy Codex profile runtime auth uses shared Codex auth by default (`PI_SHARED_CODEX_AUTH=1`): the harness reads the mapped Codex `auth.json` instead of creating a separate PI OAuth grant. Default mapping is `pi-1 -> ~/.codex`, `pi-2 -> ~/.codex-profiles/1`, `pi-3 -> ~/.codex-profiles/2`, then `pi-4..pi-6 -> ~/.codex-profiles/3..5`. Override a profile with `PI_CODEX_HOME_PI_2=/path/to/codex-home`, or set `PI_SHARED_CODEX_AUTH=0` to use local PI OAuth.
+With `PI_PROVIDER=openai-codex`, `profiles:setup` writes `.pi/profiles/pi-N/models.json` with the legacy `openai-codex.apiKey` shell command that reads the access token from the mapped Codex profile.
+The active Codex fallback order is `pi-3`, `pi-2`, `pi-1`. `pi-3` is the primary profile; `pi-2` and then `pi-1` are standby failover profiles.
 
 Useful commands:
 
 ```bash
 npm run benchmark
-npm run playground -- --task-id t01 --profile pi-3
+npm run playground -- --task-id t01
 npm run playground-suite -- --run-name dev-keyless-sweep-pi3
 npm run playground-suite -- --run-name dev-keyless-sweep-pi3 --parallel 2
 npm run playground-suite -- --run-name dev-keyless-sweep-pi3 --parallel 1 --require-healthy-profiles --health-since-minutes 240
@@ -58,17 +61,17 @@ npm run session -- --run-name dev-pi3 --parallel 1 --require-healthy-profiles --
 npm run submit -- --run-id <run_id>
 npm run profile-health -- --since-minutes 1440
 npm run profile-health -- --since-minutes 240 --fail-on-unhealthy
-npm run profiles:setup
 npm run profiles:status
 npm run profiles:doctor
-npm run profiles:auth-phase -- pi-1
-npm run profiles:login -- pi-1
-npm run profiles:login-all
-npm run pi:profile -- pi-1 -- --version
+PI_PROVIDER=openai-codex npm run profiles:setup
+PI_PROVIDER=openai-codex npm run profiles:auth-phase -- pi-1
+PI_PROVIDER=openai-codex npm run profiles:login -- pi-1
+PI_PROVIDER=openai-codex npm run profiles:login-all
+PI_PROVIDER=openai-codex npm run pi:profile -- pi-1 -- --version
 ```
 
-With shared auth enabled, `profiles:login` runs `codex login` against the mapped `CODEX_HOME`; `profiles:auth-phase` is disabled because it would create a separate PI OAuth grant. With `PI_SHARED_CODEX_AUTH=0`, `profiles:auth-phase` starts the PI-local OpenAI Codex OAuth flow far enough to create and print the login URL, then exits without storing credentials.
+With shared auth enabled, legacy `profiles:login` runs `codex login` against the mapped `CODEX_HOME`; `profiles:auth-phase` is disabled because it would create a separate PI OAuth grant. With `PI_SHARED_CODEX_AUTH=0`, `profiles:auth-phase` starts the PI-local OpenAI Codex OAuth flow far enough to create and print the login URL, then exits without storing credentials.
 
-`playground-suite` and `session` default to `--parallel 5`. This is session concurrency, not profile count. The first configured profile is the primary profile; later configured profiles are standby resources used after recoverable profile/infrastructure failures such as auth, quota, runtime/server, or stall failures.
+`playground-suite` and `session` default to `--parallel 5`. With default `opencode-go`, this is one shared runtime id (`opencode`) running multiple sessions, not profile fan-out. With `PI_PROVIDER=openai-codex`, the first configured profile is the primary profile; later configured profiles are standby resources used after recoverable profile/infrastructure failures such as auth, quota, runtime/server, or stall failures.
 
 `endTrial` is guarded by closure safety: the harness closes a trial only after an accepted answer, clean audit validation, and no provider/profile/runtime error. Unsafe attempts are left open, emit `trial_closure_skipped`, remain in session/playground reports as `closed=false`, preserve Pi session state artifacts, and block run submission.

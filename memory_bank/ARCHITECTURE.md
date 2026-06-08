@@ -20,18 +20,19 @@
 - Инструмент TODO для агента максимально подобный тому, что есть в Codex CLI Harness.
 - Skills
 - Отдельная среда - директория для работы агента, обновляемая каждую новую задачу. 
-- Авторизация через oAuth ChatGPT для использования моделей по подписке. А так же механизм нескольких pi профилей.
+- Default авторизация через `OPENCODE_API_KEY` для `opencode-go`; legacy ChatGPT OAuth и механизм нескольких `pi-*` профилей остаются для `PI_PROVIDER=openai-codex`.
 - Retry система, на случай missing answer или других ошибок, с сохранением состояния агента и логов для последующего анализа.
-- Страховка от провала из-за проблем с профилем, квотой, runtime, сервером, стагом и другими recoverable ошибками: если возникает такая ошибка, система должна переключаться на другой профиль и продолжать работу, не теряя прогресс по задаче.
+- Страховка от провала из-за проблем с профилем, квотой, runtime, сервером, стагом и другими recoverable ошибками: default `opencode-go` путь сохраняет состояние и не использует профильный fan-out; legacy Codex путь может переключаться на другой профиль и продолжать работу, не теряя прогресс по задаче.
 - Триалы / задачи не должны закрываться до тех пор, пока явно не будет вызван answer агентом. Если что-то случилось в ходе, агент не закончил или не вызвал answer -> продолжение решение задачи с продолжением состояния агента. 
 
 # Уточнения
 - В данном проекте PI harness оптимизируется под среду соревнования, с целью достижения максимального удобства работы со средой соревнования для агента. Философия - сделать так, чтобы агент максимально нативно жил в среде соревнования и не знал о внешней ее природе.
-- Элементы PI Harness должны быть максимально схожи с подобными элеменатми из Codex CLI Harness, поскольку ключевая модель gpt-5.4-mini оптимизирована на Codex CLI и так будет достигаться наибольшая совместимость.
+- Элементы PI Harness должны быть максимально схожи с подобными элементами из Codex CLI Harness. Изначальный Codex-модельный путь остается fallback, а Codex-like поведение сохраняет совместимость поведения при текущем `opencode-go` default.
 - Должна быть защита от преждевременного закрытия задачи, триала.
     - Если что-то падает: профиль, квота, ошибка со стороны сервера - не важно, задача не должна закрываться / самбититься. По хорошему, должно сохраняться и состояние агента. Должен быть соответствующий защитный механизм.
-- Должна быть поддержка параллельных задач, с несколькими сессиями на один профиль
-    - Должна быть fallback логика для профилей, если один профиль упал - должен включаться защитный профиль/профили.
+- Должна быть поддержка параллельных задач, с несколькими сессиями на один runtime/profile
+    - Для default `opencode-go` профили не используются, сессии идут через общий runtime `opencode`.
+    - Для legacy Codex fallback должна быть fallback логика для профилей, если один профиль упал - должен включаться защитный профиль/профили.
 ```
 
 ---
@@ -77,9 +78,10 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 #### Parallelism
 
 - Concurrency is session-based, not profile-based.
-- One healthy primary profile may run many concurrent task sessions.
+- Default `opencode-go` concurrency uses one shared runtime id `opencode` under `.pi/opencode`.
+- In legacy Codex mode, one healthy primary profile may run many concurrent task sessions.
 - Default concurrency is `5` sessions and must be configurable via a CLI flag.
-- Standby profiles stay queued for normal work and take over on recoverable profile/infrastructure failures, including auth, quota, runtime/server, and stall failures.
+- Standby profiles stay queued for normal work and take over on recoverable Codex profile/infrastructure failures, including auth, quota, runtime/server, and stall failures.
 - Profile count must not cap normal session parallelism.
 
 #### Trial Lifecycle Safety
@@ -100,15 +102,16 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 - **Type:** Automated benchmark harness plus Pi custom tool layer.
 - **Primary interface:** CLI commands for `benchmark`, `playground`, `session`, and `submit`.
 - **Agent runtime:** Programmatic Pi Coding Agent session, not Codex CLI.
-- **Model provider:** Pi `openai-codex` provider through ChatGPT OAuth.
+- **Default model provider:** Pi `opencode-go` provider through `OPENCODE_API_KEY`.
+- **Legacy model provider:** Pi `openai-codex` through ChatGPT OAuth remains available via `PI_PROVIDER=openai-codex`.
 - **Initial benchmark:** `bitgn/pac1-dev`.
-- **Initial model target:** `gpt-5.4-mini` with `xhigh` thinking, matching the strongest known prior baseline.
+- **Initial model target:** `deepseek-v4-pro` with `xhigh` thinking.
 
 ---
 
 ## 3. User Workflow
 
-1. User logs into one or more Pi ChatGPT/Codex profiles.
+1. User loads `.env` with `OPENCODE_API_KEY`; for legacy Codex fallback, user logs into one or more Pi ChatGPT/Codex profiles.
 2. User runs a single playground task to smoke-test the harness.
 3. Harness starts a BitGN trial through the BitGN Harness API.
 4. Harness creates a fresh task workspace from the runtime template.
@@ -120,7 +123,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
    - no local shell/file tools for task data.
 6. Agent solves the task using native trial tools and must finish through the native `answer` tool.
 7. Harness ends the trial only after a closure-safe attempt; otherwise it leaves the trial open, preserves agent state, writes logs, and blocks submission.
-8. Session orchestration runs configured parallel sessions through the primary healthy profile and uses standby profiles for recoverable profile/infrastructure failover.
+8. Session orchestration runs configured parallel sessions through the active runtime; in legacy Codex mode it uses the primary healthy profile and standby profiles for recoverable profile/infrastructure failover.
 9. User runs full `bitgn/pac1-dev` sessions, studies failed tasks, and updates prompt/skills/tooling.
 
 ---
@@ -130,7 +133,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 - **Pi layer:** TypeScript on Node.js, using `@earendil-works/pi-coding-agent`.
 - **BitGN RPC layer:** Python 3.11+ initially, using the existing Buf-generated BitGN Python packages.
 - **Package managers:** npm for Pi/TypeScript, `uv` for Python.
-- **Auth:** Pi `AuthStorage`/profile-specific auth files for ChatGPT OAuth credentials.
+- **Auth:** Pi `AuthStorage` under `.pi/opencode` with `OPENCODE_API_KEY` for default `opencode-go`; profile-specific ChatGPT OAuth auth files remain for `openai-codex`.
 - **Logs:** JSON/JSONL/TSV artifacts under `logs/`.
 - **Workspace isolation:** Fresh per-trial working directory under a generated workspace root.
 
@@ -202,7 +205,7 @@ Owns user-facing commands and session execution.
 
 Responsibilities:
 - parse benchmark/session/playground commands,
-- choose profile/model/thinking settings,
+- choose provider/runtime/profile/model/thinking settings,
 - create per-trial workspaces,
 - start Pi agent sessions,
 - stream and persist session events,

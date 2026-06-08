@@ -1,12 +1,12 @@
 import { summarizeError } from "../shared/logging.js";
 import { type FailureClass, isProfileFailoverFailure } from "./profile_rotation.js";
-import { type ProfileId } from "./profile_config.js";
+import { type AgentProfileId } from "./profile_config.js";
 
 export const DEFAULT_SESSION_PARALLEL = 5;
 
 export type SchedulerJobContext = {
   jobId: string;
-  profileId: ProfileId;
+  profileId: AgentProfileId;
   attempt: number;
   workerId: number;
 };
@@ -14,7 +14,7 @@ export type SchedulerJobContext = {
 export type SchedulerJobResult<T> = {
   value: T;
   retryReason?: string | undefined;
-  retryProfileId?: ProfileId | undefined;
+  retryProfileId?: AgentProfileId | undefined;
   failureClass?: FailureClass | undefined;
   auditPath?: string | undefined;
   trialId?: string | undefined;
@@ -29,7 +29,7 @@ export type ScheduledJob<T> = {
 
 export type SchedulerAttemptAttribution = {
   attempt: number;
-  profileId: ProfileId;
+  profileId: AgentProfileId;
   retry: boolean;
   retryReason?: string | undefined;
   failureClass?: FailureClass | undefined;
@@ -44,8 +44,8 @@ export type SchedulerEvent =
       timestamp: string;
       job_count: number;
       concurrency: number;
-      primary_profile: ProfileId;
-      standby_profiles: ProfileId[];
+      primary_profile: AgentProfileId;
+      standby_profiles: AgentProfileId[];
       max_attempts: number;
     }
   | {
@@ -55,7 +55,7 @@ export type SchedulerEvent =
       label: string;
       worker_id: number;
       attempt: number;
-      profile_id: ProfileId;
+      profile_id: AgentProfileId;
     }
   | {
       type: "scheduler_job_retry";
@@ -63,10 +63,10 @@ export type SchedulerEvent =
       job_id: string;
       label: string;
       attempt: number;
-      profile_id: ProfileId;
+      profile_id: AgentProfileId;
       reason: string;
       failure_class: FailureClass;
-      next_profile_id: ProfileId;
+      next_profile_id: AgentProfileId;
     }
   | {
       type: "scheduler_profile_failover";
@@ -74,8 +74,8 @@ export type SchedulerEvent =
       job_id: string;
       label: string;
       attempt: number;
-      failed_profile_id: ProfileId;
-      replacement_profile_id: ProfileId;
+      failed_profile_id: AgentProfileId;
+      replacement_profile_id: AgentProfileId;
       failure_class: FailureClass;
       reason: string;
     }
@@ -85,7 +85,7 @@ export type SchedulerEvent =
       job_id: string;
       label: string;
       attempts: number;
-      profile_id: ProfileId;
+      profile_id: AgentProfileId;
     }
   | {
       type: "scheduler_job_failed";
@@ -93,7 +93,7 @@ export type SchedulerEvent =
       job_id: string;
       label: string;
       attempts: number;
-      profile_id: ProfileId;
+      profile_id: AgentProfileId;
       reason: string;
       failure_class: FailureClass;
     };
@@ -111,7 +111,7 @@ export type ScheduledJobFinal<T> = {
 
 export type SchedulerOptions<T> = {
   jobs: Array<ScheduledJob<T>>;
-  profiles: ProfileId[];
+  profiles: AgentProfileId[];
   parallel: number;
   maxAttempts: number;
   onEvent?: ((event: SchedulerEvent) => void | Promise<void>) | undefined;
@@ -186,7 +186,7 @@ async function runOneJob<T>(
   let lastError: string | undefined;
   let lastProfile = profileState.current;
   let lastFailureClass: FailureClass = "unknown";
-  let nextAttemptProfile: ProfileId | undefined;
+  let nextAttemptProfile: AgentProfileId | undefined;
   const retryReasons: string[] = [];
   const profileAttempts: SchedulerAttemptAttribution[] = [];
 
@@ -299,11 +299,11 @@ async function runAttempt<T>(job: ScheduledJob<T>, context: SchedulerJobContext)
 async function nextProfileForRetry<T>(
   job: ScheduledJob<T>,
   attempt: number,
-  profileId: ProfileId,
+  profileId: AgentProfileId,
   result: SchedulerJobResult<T>,
   options: SchedulerOptions<T>,
   profileState: SchedulerProfileState,
-): Promise<ProfileId | undefined> {
+): Promise<AgentProfileId | undefined> {
   if (result.retryProfileId) {
     return result.retryProfileId;
   }
@@ -334,7 +334,7 @@ async function nextProfileForRetry<T>(
 
 function attributionForAttempt<T>(
   attempt: number,
-  profileId: ProfileId,
+  profileId: AgentProfileId,
   result: SchedulerJobResult<T>,
 ): SchedulerAttemptAttribution {
   return {
@@ -358,20 +358,20 @@ function now(): string {
 }
 
 class SchedulerProfileState {
-  private activeProfile: ProfileId;
-  private readonly standbyProfiles: ProfileId[];
-  private readonly exhaustedProfiles = new Set<ProfileId>();
+  private activeProfile: AgentProfileId;
+  private readonly standbyProfiles: AgentProfileId[];
+  private readonly exhaustedProfiles = new Set<AgentProfileId>();
 
-  constructor(primaryProfile: ProfileId, standbyProfiles: ProfileId[]) {
+  constructor(primaryProfile: AgentProfileId, standbyProfiles: AgentProfileId[]) {
     this.activeProfile = primaryProfile;
     this.standbyProfiles = standbyProfiles;
   }
 
-  get current(): ProfileId {
+  get current(): AgentProfileId {
     return this.activeProfile;
   }
 
-  failover(failedProfile: ProfileId): ProfileId | undefined {
+  failover(failedProfile: AgentProfileId): AgentProfileId | undefined {
     this.exhaustedProfiles.add(failedProfile);
     if (failedProfile !== this.activeProfile) {
       return this.activeProfile;

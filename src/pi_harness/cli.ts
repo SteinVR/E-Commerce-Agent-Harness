@@ -7,7 +7,12 @@ import { AuditLogger } from "./audit_log.js";
 import { BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { harnessConfigFromEnv, type HarnessConfig } from "./config.js";
 import { classifyFailure, isRedispatchableFailure, profileHasAuth, ProfileRoundRobin, type FailureClass } from "./profile_rotation.js";
-import { type ProfileId, assertProfileId } from "./profile_config.js";
+import {
+  type AgentProfileId,
+  OPENAI_CODEX_PROVIDER,
+  assertAgentProfileId,
+  assertProfileId,
+} from "./profile_config.js";
 import { runTrialSession, type TrialRunOutcome } from "./session_runner.js";
 import { assertSessionSubmittable } from "./session_submission.js";
 import { auditEventsHaveSuccessfulAnswer, auditLogHasSuccessfulSideEffect } from "./audit_validator.js";
@@ -66,7 +71,11 @@ async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
   const config = harnessConfigFromEnv();
   await ensureDir(config.runtimeLogsDir);
-  await appendRuntimeLog(config, "INFO", `command=${parsed.command} benchmark=${config.benchmarkId} profiles=${config.profiles.join(",")}`);
+  await appendRuntimeLog(
+    config,
+    "INFO",
+    `command=${parsed.command} benchmark=${config.benchmarkId} provider=${config.provider} model=${config.model} agents=${config.profiles.join(",")}`,
+  );
 
   switch (parsed.command) {
     case "benchmark":
@@ -121,7 +130,7 @@ async function cmdBenchmark(config: HarnessConfig, proxy: BitgnProxyClient): Pro
 
 async function cmdPlayground(config: HarnessConfig, proxy: BitgnProxyClient, args: ParsedArgs): Promise<void> {
   const taskId = stringOption(args, "task-id");
-  const primaryProfile = optionProfile(args, config.profiles[0]);
+  const primaryProfile = optionProfile(args, config.profiles[0], config);
   const profiles = new ProfileRoundRobin([primaryProfile, ...config.profiles.filter((profile) => profile !== primaryProfile)]);
   const outcome = await runPlaygroundTaskWithRetries(config, proxy, taskId, profiles, "playground");
   console.log(isScoredTrialOutcome(outcome) ? formatScoredOutcome(outcome) : formatUnscoredOutcome(outcome));
@@ -352,7 +361,7 @@ function createPlaygroundSuiteJob(config: HarnessConfig, suiteName: string, task
 function createSessionJob(config: HarnessConfig, runId: string, trialId: string): ScheduledJob<TrialRunOutcome> {
   let trial: TrialInfo | undefined;
   let sideEffectRecovery = false;
-  let sideEffectRecoveryProfile: ProfileId | undefined;
+  let sideEffectRecoveryProfile: AgentProfileId | undefined;
   return {
     id: trialId,
     label: `session:${trialId}`,
@@ -404,7 +413,7 @@ If the task is not yet satisfied, continue only the missing work from the curren
 function schedulerResultForOutcome<T extends TrialRunOutcome>(
   outcome: T,
   retryReason: string | undefined,
-  options: { retryProfileId?: ProfileId | undefined } = {},
+  options: { retryProfileId?: AgentProfileId | undefined } = {},
 ): SchedulerJobResult<T> {
   return {
     value: outcome,
@@ -456,7 +465,7 @@ async function cmdSubmit(proxy: BitgnProxyClient, args: ParsedArgs): Promise<voi
 }
 
 async function cmdProbeSession(config: HarnessConfig, proxy: BitgnProxyClient, args: ParsedArgs): Promise<void> {
-  const profileId = optionProfile(args, config.profiles[0]);
+  const profileId = optionProfile(args, config.profiles[0], config);
   const live = args.options.live === true;
   const audit = new AuditLogger(config.runtimeLogsDir, `probe_${profileId}`);
   await audit.init();
@@ -501,7 +510,7 @@ async function runOneAttempt(
   config: HarnessConfig,
   proxy: BitgnProxyClient,
   trial: TrialInfo,
-  profileId: ProfileId,
+  profileId: AgentProfileId,
   label: string,
   sideEffectRecovery = false,
 ): Promise<TrialRunOutcome> {
@@ -537,7 +546,7 @@ async function buildProfileHealthRows(config: HarnessConfig, sinceMinutes: numbe
         status: "no_recent_live_evidence",
       }),
       profileId,
-      storedAuth: await profileHasAuth(assertProfileId(profileId)),
+      storedAuth: await profileHasAuth(assertAgentProfileId(profileId), config.provider),
     });
   }
   return rows;
@@ -545,7 +554,7 @@ async function buildProfileHealthRows(config: HarnessConfig, sinceMinutes: numbe
 
 function unhealthyProfiles(config: HarnessConfig, rows: ProfileHealth[]): ProfileHealth[] {
   const configured = new Set(config.profiles);
-  return rows.filter((row) => configured.has(assertProfileId(row.profileId)) && row.status !== "ok");
+  return rows.filter((row) => configured.has(assertAgentProfileId(row.profileId)) && row.status !== "ok");
 }
 
 function formatUnhealthyProfiles(rows: ProfileHealth[], sinceMinutes: number): string {
@@ -832,9 +841,12 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
-function optionProfile(args: ParsedArgs, fallback: ProfileId | undefined): ProfileId {
+function optionProfile(args: ParsedArgs, fallback: AgentProfileId | undefined, config?: HarnessConfig): AgentProfileId {
   const value = args.options.profile;
   if (typeof value === "string") {
+    if (config?.provider !== OPENAI_CODEX_PROVIDER) {
+      throw new Error("--profile is only supported with PI_PROVIDER=openai-codex");
+    }
     return assertProfileId(value);
   }
   if (!fallback) {

@@ -9,8 +9,9 @@ BitGN-PI - это проектный harness для решения задач Bi
 ## Что Здесь Важно
 
 - Agent runtime: programmatic Pi Coding Agent session из `@earendil-works/pi-coding-agent`.
-- Model provider: Pi `openai-codex` через ChatGPT OAuth profiles.
-- Основной model target: `gpt-5.4-mini`, thinking `xhigh`.
+- Model provider по умолчанию: Pi `opencode-go` через `OPENCODE_API_KEY`.
+- Legacy fallback: `PI_PROVIDER=openai-codex` продолжает использовать ChatGPT/Codex OAuth profiles.
+- Основной model target: `deepseek-v4-pro`, thinking `xhigh`.
 - BitGN transport: скрытый Python proxy, который говорит с BitGN API.
 - Task data доступна агенту только через native task workspace tools: `read`, `write`, `search`, `answer` и т.п.
 - Локальный shell/file access не используется как путь к task data.
@@ -24,7 +25,8 @@ BitGN-PI - это проектный harness для решения задач Bi
 - Node.js `>=22`.
 - npm dependencies из `package.json`.
 - Python environment через `uv`.
-- Pi OAuth profiles для доступа к ChatGPT/Codex provider.
+- `OPENCODE_API_KEY` в окружении для default `opencode-go` provider.
+- Pi OAuth profiles нужны только для legacy `PI_PROVIDER=openai-codex`.
 - `BITGN_API_KEY` для полного `session` mode. Для `benchmark` и playground-потоков он обычно не нужен.
 
 Установка:
@@ -32,10 +34,15 @@ BitGN-PI - это проектный harness для решения задач Bi
 ```bash
 npm install
 npm run python:sync
-npm run profiles:setup
-npm run profiles:login -- pi-3
-npm run profiles:status
+set -a && source .env && set +a
 npm run profiles:doctor
+```
+
+Для legacy Codex fallback:
+
+```bash
+PI_PROVIDER=openai-codex npm run profiles:setup
+PI_PROVIDER=openai-codex npm run profiles:login -- pi-3
 ```
 
 Посмотреть benchmark:
@@ -47,7 +54,7 @@ npm run benchmark
 Запустить один playground task:
 
 ```bash
-npm run playground -- --task-id t01 --profile pi-3
+npm run playground -- --task-id t01
 ```
 
 Запустить playground suite:
@@ -158,17 +165,17 @@ flowchart TD
 | Command | Что делает |
 |---------|------------|
 | `npm run benchmark` | Показывает benchmark metadata и список tasks. |
-| `npm run playground -- --task-id t01 --profile pi-3` | Запускает один playground trial для smoke/debug. |
+| `npm run playground -- --task-id t01` | Запускает один playground trial для smoke/debug. `--profile` доступен только при `PI_PROVIDER=openai-codex`. |
 | `npm run playground-suite -- --run-name NAME [tasks...]` | Запускает набор playground tasks через scheduler. Можно передать task ids. |
 | `npm run session -- --run-name NAME` | Создает официальный BitGN run, проходит все trials и пытается submit. Требует `BITGN_API_KEY`. |
 | `npm run submit -- --run-id RUN_ID` | Отдельно вызывает submit для существующего run. |
 | `npm run probe-session` | Dry-run probe для profile/session wiring; live probe специально не подменяет real trial. |
-| `npm run profile-health` | Читает свежие audits/reports и показывает состояние профилей. |
-| `npm run profiles:*` | Управление Pi OAuth profiles: setup, status, doctor, login. |
+| `npm run profile-health` | Читает свежие audits/reports и показывает состояние active runtime (`opencode`) или Codex profiles. |
+| `npm run profiles:*` | Для default opencode проверяет provider runtime; для `PI_PROVIDER=openai-codex` управляет legacy Codex profiles. |
 
-`playground-suite` и `session` по умолчанию используют `--parallel 5`. Это именно количество одновременных sessions, не количество профилей.
+`playground-suite` и `session` по умолчанию используют `--parallel 5`. Для default `opencode-go` все sessions идут через один shared runtime id `opencode`; `pi-*` profiles не используются.
 
-Активный default profile order: `pi-3`, `pi-2`, `pi-1`. Первый профиль - primary. Остальные - standby для failover при auth/quota/stall/runtime failures.
+При `PI_PROVIDER=openai-codex` активный profile order остается `pi-3`, `pi-2`, `pi-1`. Первый профиль - primary. Остальные - standby для failover при auth/quota/stall/runtime failures.
 
 ## Модули В Цепи
 
@@ -180,15 +187,16 @@ flowchart TD
 
 - benchmark: `bitgn/pac1-dev`;
 - BitGN host: `https://api.bitgn.com`;
-- provider: `openai-codex`;
-- model: `gpt-5.4-mini`;
+- provider: `opencode-go`;
+- model: `deepseek-v4-pro`;
 - thinking: `xhigh`;
-- profiles: `pi-3,pi-2,pi-1`;
+- runtime id: `opencode`;
+- Codex fallback profiles: `pi-3,pi-2,pi-1`;
 - trial/stall timeout floor: 20 минут;
 - max retries: `3`;
 - logs/workspaces/runtime template paths.
 
-`src/pi_harness/profile_config.ts` задает layout `.pi/profiles/pi-*`, auth paths, sessions dirs и Pi binary path.
+`src/pi_harness/profile_config.ts` задает layout `.pi/opencode` для default runtime, `.pi/profiles/pi-*` для Codex fallback, auth paths, sessions dirs и Pi binary path.
 
 ### Scheduler, Retries, Failover
 
@@ -383,7 +391,8 @@ logs/runtime/            # Per-attempt audit logs and artifacts
 logs/runs/               # Run-centric reports, task summaries, slim traces, artifact links
 logs/sessions/           # Legacy flat session/playground-suite reports
 workspaces/              # Временные per-trial workspaces
-.pi/profiles/            # Pi OAuth profiles, settings, sessions, ignored auth.json
+.pi/opencode/            # Default opencode runtime, sessions, ignored auth.json
+.pi/profiles/            # Legacy Codex OAuth profiles, settings, sessions, ignored auth.json
 ```
 
 Полезные внутренние документы:
@@ -413,7 +422,8 @@ workspaces/              # Временные per-trial workspaces
 - `logs/runtime/<label>/workspace_snapshot_<task>.json` - snapshot workspace до run.
 - `logs/runtime/<label>/workspace_after_<task>.json` - snapshot workspace после run.
 - `logs/sessions/*.json` и `logs/sessions/*.tsv` - legacy flat reports по `playground-suite` и `session`.
-- `.pi/profiles/<profile>/sessions/` - Pi native session files.
+- `.pi/opencode/sessions/` - default opencode Pi native session files.
+- `.pi/profiles/<profile>/sessions/` - legacy Codex Pi native session files.
 
 Workspace директории создаются под `workspaces/` и после attempt cleanup'ятся, но snapshots и Pi session state остаются в logs.
 
@@ -467,7 +477,8 @@ Audit validator нашел нарушение процедуры. Частые �
 npm run profiles:status
 npm run profiles:doctor
 npm run profile-health -- --since-minutes 240
-npm run profiles:login -- pi-3
+printenv OPENCODE_API_KEY >/dev/null
+PI_PROVIDER=openai-codex npm run profiles:login -- pi-3
 ```
 
 Если health preflight включен через `--require-healthy-profiles`, expensive run не стартует без свежего healthy evidence.

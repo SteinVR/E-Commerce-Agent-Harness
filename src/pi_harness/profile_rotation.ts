@@ -1,5 +1,5 @@
-import { hasProfileAuth } from "./codex_shared_auth.js";
-import { type ProfileId } from "./profile_config.js";
+import { DEFAULT_PROVIDER, type AgentProfileId, type HarnessProvider } from "./profile_config.js";
+import { providerHasAuth } from "./provider_auth.js";
 
 export type FailureClass = "auth" | "quota" | "stall" | "runtime" | "task" | "unknown";
 
@@ -12,15 +12,15 @@ const FAILURE_PATTERNS: Array<[FailureClass, RegExp]> = [
 
 export class ProfileRoundRobin {
   private index = 0;
-  private exhausted = new Set<ProfileId>();
+  private exhausted = new Set<AgentProfileId>();
 
-  constructor(private readonly profiles: ProfileId[]) {
+  constructor(private readonly profiles: AgentProfileId[]) {
     if (profiles.length === 0) {
       throw new Error("at least one profile is required");
     }
   }
 
-  get all(): ProfileId[] {
+  get all(): AgentProfileId[] {
     return [...this.profiles];
   }
 
@@ -28,7 +28,7 @@ export class ProfileRoundRobin {
     return this.exhausted.size >= this.profiles.length;
   }
 
-  next(): ProfileId {
+  next(): AgentProfileId {
     for (let offset = 0; offset < this.profiles.length; offset += 1) {
       const candidate = this.profiles[(this.index + offset) % this.profiles.length];
       if (candidate && !this.exhausted.has(candidate)) {
@@ -39,7 +39,7 @@ export class ProfileRoundRobin {
     throw new Error("all profiles exhausted");
   }
 
-  markExhausted(profile: ProfileId): void {
+  markExhausted(profile: AgentProfileId): void {
     this.exhausted.add(profile);
   }
 }
@@ -62,8 +62,8 @@ export function isProfileFailoverFailure(kind: FailureClass): boolean {
   return kind === "auth" || kind === "quota" || kind === "stall" || kind === "runtime";
 }
 
-export async function profileHasAuth(profileId: ProfileId): Promise<boolean> {
-  return hasProfileAuth(profileId);
+export async function profileHasAuth(profileId: AgentProfileId, provider: HarnessProvider = DEFAULT_PROVIDER): Promise<boolean> {
+  return providerHasAuth(profileId, provider);
 }
 
 export function distributeRoundRobin<T>(items: T[], groupCount: number): T[][] {

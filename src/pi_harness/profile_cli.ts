@@ -11,20 +11,28 @@ import { AuthStorage, type AuthStatus, type OAuthCredential } from "@earendil-wo
 import {
   codexAuthPathForProfile,
   codexHomeForProfile,
-  getProfileAuthSummary,
   sharedCodexAuthEnabled,
   SHARED_CODEX_AUTH_SOURCE,
 } from "./codex_shared_auth.js";
 import { loginCurrentOpenAICodex } from "./openai_codex_oauth.js";
 import {
-  DEFAULT_MODEL,
+  DEFAULT_PROVIDER,
   DEFAULT_THINKING,
+  OPENCODE_AGENT_ID,
+  OPENCODE_GO_PROVIDER,
   OAUTH_CALLBACK_HOST,
   OAUTH_CALLBACK_PORTS,
   OPENAI_CODEX_PROVIDER,
   PROFILE_IDS,
+  type AgentProfileId,
+  type HarnessProvider,
   type ProfileId,
+  assertHarnessProvider,
   assertProfileId,
+  defaultModelForProvider,
+  opencodeAgentRoot,
+  opencodeAuthPath,
+  opencodeSessionsDir,
   piBinPath,
   profileAuthPath,
   profileModelsPath,
@@ -33,6 +41,7 @@ import {
   profileSessionsDir,
   profileSettingsPath,
 } from "./profile_config.js";
+import { providerAuthStatus, providerHasAuth } from "./provider_auth.js";
 
 type Command =
   | "setup"
@@ -45,13 +54,6 @@ type Command =
 
 type CliOptions = {
   noOpen: boolean;
-};
-
-const settingsTemplate = {
-  defaultProvider: OPENAI_CODEX_PROVIDER,
-  defaultModel: DEFAULT_MODEL,
-  defaultThinkingLevel: DEFAULT_THINKING,
-  enableInstallTelemetry: false,
 };
 
 async function main(): Promise<void> {
@@ -102,20 +104,42 @@ function stripSeparator(args: string[]): string[] {
   return args[0] === "--" ? args.slice(1) : args;
 }
 
-async function setupProfiles(): Promise<void> {
-  for (const profileId of PROFILE_IDS) {
-    await ensureProfile(profileId);
-  }
-  console.log(`SETUP_OK profiles=${PROFILE_IDS.join(",")}`);
+function activeHarnessProvider(): HarnessProvider {
+  return assertHarnessProvider(process.env.PI_PROVIDER || DEFAULT_PROVIDER);
 }
 
-async function ensureProfile(profileId: ProfileId): Promise<void> {
+function activeDefaultModel(provider: HarnessProvider): string {
+  return process.env.PI_MODEL || defaultModelForProvider(provider);
+}
+
+async function setupProfiles(): Promise<void> {
+  const provider = activeHarnessProvider();
+  const model = activeDefaultModel(provider);
+  if (provider !== OPENAI_CODEX_PROVIDER) {
+    await ensureOpencodeRuntime();
+    console.log(`SETUP_OK provider=${provider} model=${model} profiles=not-used agent=${opencodeAgentRoot()}`);
+    return;
+  }
+
+  for (const profileId of PROFILE_IDS) {
+    await ensureCodexProfile(profileId, model);
+  }
+  console.log(`SETUP_OK provider=${provider} model=${model} profiles=${PROFILE_IDS.join(",")}`);
+}
+
+async function ensureOpencodeRuntime(): Promise<void> {
+  await mkdir(opencodeSessionsDir(), { recursive: true });
+  await writeFileIfMissing(opencodeAuthPath(), "{}\n", 0o600);
+  await writeFileIfMissing(`${opencodeAgentRoot()}/.gitkeep`, "");
+}
+
+async function ensureCodexProfile(profileId: ProfileId, model = defaultModelForProvider(OPENAI_CODEX_PROVIDER)): Promise<void> {
   const root = profileRoot(profileId);
   await mkdir(profileSessionsDir(profileId), { recursive: true });
   await writeFileIfMissing(profileAuthPath(profileId), "{}\n", 0o600);
   await writeFileIfMissing(`${root}/.gitkeep`, "");
-  await mergeProfileSettings(profileId);
-  await mergeProfileModels(profileId);
+  await mergeProfileSettings(profileId, OPENAI_CODEX_PROVIDER, model);
+  await mergeCodexProfileModels(profileId);
 }
 
 async function writeFileIfMissing(path: string, content: string, mode?: number): Promise<void> {
@@ -129,7 +153,16 @@ async function writeFileIfMissing(path: string, content: string, mode?: number):
   }
 }
 
-async function mergeProfileSettings(profileId: ProfileId): Promise<void> {
+function settingsTemplate(provider: HarnessProvider, model: string): Record<string, unknown> {
+  return {
+    defaultProvider: provider,
+    defaultModel: model,
+    defaultThinkingLevel: DEFAULT_THINKING,
+    enableInstallTelemetry: false,
+  };
+}
+
+async function mergeProfileSettings(profileId: ProfileId, provider: HarnessProvider, model: string): Promise<void> {
   const settingsPath = profileSettingsPath(profileId);
   let current: Record<string, unknown> = {};
 
@@ -139,33 +172,43 @@ async function mergeProfileSettings(profileId: ProfileId): Promise<void> {
     current = {};
   }
 
-  const merged = { ...settingsTemplate, ...current };
+  const merged = { ...current, ...settingsTemplate(provider, model) };
   await writeFile(settingsPath, `${JSON.stringify(merged, null, 2)}\n`);
 }
 
-async function mergeProfileModels(profileId: ProfileId): Promise<void> {
+async function mergeCodexProfileModels(profileId: ProfileId): Promise<void> {
   const modelsPath = profileModelsPath(profileId);
   const current = await readJsonObject(modelsPath);
-  const providers = jsonObject(current.providers);
-  const providerConfig = jsonObject(providers[OPENAI_CODEX_PROVIDER]);
-  const modelOverrides = jsonObject(providerConfig.modelOverrides);
-
-  const mergedProvider = {
-    ...providerConfig,
-    apiKey: sharedCodexApiKeyCommand(profileId),
-    modelOverrides: {
-      ...modelOverrides,
-      [DEFAULT_MODEL]: jsonObject(modelOverrides[DEFAULT_MODEL]),
-    },
-  };
+  const { [OPENCODE_GO_PROVIDER]: _removedOpencode, ...providers } = jsonObject(current.providers);
   const merged = {
     ...current,
     providers: {
       ...providers,
-      [OPENAI_CODEX_PROVIDER]: mergedProvider,
+      [OPENAI_CODEX_PROVIDER]: mergeOpenAiCodexProviderConfig(profileId, jsonObject(providers[OPENAI_CODEX_PROVIDER])),
     },
   };
   await writeFile(modelsPath, `${JSON.stringify(merged, null, 2)}\n`);
+}
+
+function mergeOpenAiCodexProviderConfig(profileId: ProfileId, providerConfig: Record<string, unknown>): Record<string, unknown> {
+  return mergeProviderModelOverride(
+    {
+      ...providerConfig,
+      apiKey: sharedCodexApiKeyCommand(profileId),
+    },
+    defaultModelForProvider(OPENAI_CODEX_PROVIDER),
+  );
+}
+
+function mergeProviderModelOverride(providerConfig: Record<string, unknown>, modelId: string): Record<string, unknown> {
+  const modelOverrides = jsonObject(providerConfig.modelOverrides);
+  return {
+    ...providerConfig,
+    modelOverrides: {
+      ...modelOverrides,
+      [modelId]: jsonObject(modelOverrides[modelId]),
+    },
+  };
 }
 
 async function readJsonObject(path: string): Promise<Record<string, unknown>> {
@@ -192,35 +235,61 @@ function shellQuote(value: string): string {
 }
 
 async function printStatus(): Promise<void> {
-  await ensureAllProfilesQuietly();
+  const provider = activeHarnessProvider();
+  const model = activeDefaultModel(provider);
+  if (provider !== OPENAI_CODEX_PROVIDER) {
+    await ensureOpencodeRuntime();
+    printAuthStatusLine(OPENCODE_AGENT_ID, provider, model, opencodeAuthPath());
+    return;
+  }
+
+  await ensureAllCodexProfilesQuietly(model);
   for (const profileId of PROFILE_IDS) {
-    const authStatus = readAuthStatus(profileId);
-    const state = authStatus.configured ? "authenticated" : "not-authenticated";
-    const source = authStatus.source ? ` source=${authStatus.source}` : "";
-    const label = authStatus.label ? ` label=${authStatus.label}` : "";
-    console.log(`${profileId}: ${state}${source}${label} auth=${profileAuthPath(profileId)}`);
+    printAuthStatusLine(profileId, provider, model, profileAuthPath(profileId));
   }
 }
 
 async function doctor(): Promise<void> {
-  await ensureAllProfilesQuietly();
+  const provider = activeHarnessProvider();
+  const model = activeDefaultModel(provider);
   await assertPiInstalled();
-  await assertAnyCallbackPortAvailable();
 
+  if (provider !== OPENAI_CODEX_PROVIDER) {
+    await ensureOpencodeRuntime();
+    await assertWritable(opencodeAgentRoot());
+    await assertWritable(opencodeSessionsDir());
+    await assertWritable(opencodeAuthPath());
+    const authState = providerHasAuth(OPENCODE_AGENT_ID, provider) ? "available" : "not-configured";
+    console.log(`DOCTOR_OK provider=${provider} model=${model} profiles=not-used agent=${opencodeAgentRoot()} auth=${authState}`);
+    return;
+  }
+
+  await ensureAllCodexProfilesQuietly(model);
+  await assertAnyCallbackPortAvailable();
   for (const profileId of PROFILE_IDS) {
     await assertWritable(profileRoot(profileId));
     await assertWritable(profileSessionsDir(profileId));
     await assertWritable(profileAuthPath(profileId));
   }
 
-  console.log(
-    `DOCTOR_OK provider=${OPENAI_CODEX_PROVIDER} profiles=${PROFILE_IDS.length} sharedAuth=${sharedCodexAuthEnabled() ? "enabled" : "disabled"} callbackPorts=${OAUTH_CALLBACK_PORTS.join(",")}`,
-  );
+  const authState = PROFILE_IDS.every((profileId) => providerHasAuth(profileId, provider)) ? "available" : "not-configured";
+  const codexDetails = provider === OPENAI_CODEX_PROVIDER
+    ? ` sharedAuth=${sharedCodexAuthEnabled() ? "enabled" : "disabled"} callbackPorts=${OAUTH_CALLBACK_PORTS.join(",")}`
+    : "";
+  console.log(`DOCTOR_OK provider=${provider} model=${model} profiles=${PROFILE_IDS.length} auth=${authState}${codexDetails}`);
 }
 
-async function ensureAllProfilesQuietly(): Promise<void> {
+function printAuthStatusLine(profileId: AgentProfileId, provider: HarnessProvider, model: string, authPath: string): void {
+  const authStatus = readAuthStatus(profileId, provider);
+  const state = providerHasAuth(profileId, provider) ? "authenticated" : "not-authenticated";
+  const source = authStatus.source ? ` source=${authStatus.source}` : "";
+  const label = authStatus.label ? ` label=${authStatus.label}` : "";
+  console.log(`${profileId}: ${state}${source}${label} provider=${provider} model=${model} auth=${authPath}`);
+}
+
+async function ensureAllCodexProfilesQuietly(model = defaultModelForProvider(OPENAI_CODEX_PROVIDER)): Promise<void> {
   for (const profileId of PROFILE_IDS) {
-    await ensureProfile(profileId);
+    await ensureCodexProfile(profileId, model);
   }
 }
 
@@ -257,12 +326,12 @@ async function assertCallbackPortAvailable(port: number): Promise<void> {
   });
 }
 
-function readAuthStatus(profileId: ProfileId): AuthStatus {
-  return getProfileAuthSummary(profileId) as AuthStatus;
+function readAuthStatus(profileId: AgentProfileId, provider: HarnessProvider): AuthStatus {
+  return providerAuthStatus(profileId, provider);
 }
 
 async function runAuthPhase(profileId: ProfileId): Promise<void> {
-  await ensureProfile(profileId);
+  await ensureCodexProfile(profileId);
   if (sharedCodexAuthEnabled()) {
     throw new Error(
       `auth-phase would create a separate PI OAuth grant. Shared auth is enabled; run profiles:login -- ${profileId} to login the mapped Codex profile, or set PI_SHARED_CODEX_AUTH=0 for local PI OAuth.`,
@@ -284,7 +353,7 @@ async function runAuthPhase(profileId: ProfileId): Promise<void> {
 }
 
 async function loginProfile(profileId: ProfileId, options: CliOptions): Promise<void> {
-  await ensureProfile(profileId);
+  await ensureCodexProfile(profileId);
   if (sharedCodexAuthEnabled()) {
     await loginSharedCodexProfile(profileId);
     return;
@@ -315,7 +384,7 @@ async function loginProfile(profileId: ProfileId, options: CliOptions): Promise<
     readline.close();
   }
 
-  const status = readAuthStatus(profileId);
+  const status = readAuthStatus(profileId, OPENAI_CODEX_PROVIDER);
   if (!status.configured) {
     throw new Error(`Login finished but ${profileId} is still not authenticated`);
   }
@@ -343,7 +412,7 @@ async function loginSharedCodexProfile(profileId: ProfileId): Promise<void> {
     throw new Error(`codex login failed for ${profileId} with exit code ${exitCode}`);
   }
 
-  const status = readAuthStatus(profileId);
+  const status = readAuthStatus(profileId, OPENAI_CODEX_PROVIDER);
   if (!status.configured) {
     throw new Error(`Codex login finished but ${profileId} cannot read shared auth at ${codexAuthPathForProfile(profileId)}`);
   }
@@ -383,7 +452,7 @@ function openBrowser(url: string): void {
 }
 
 async function runPi(profileId: ProfileId, args: string[]): Promise<void> {
-  await ensureProfile(profileId);
+  await ensureCodexProfile(profileId);
   await assertPiInstalled();
 
   const child = spawn(piBinPath(), args, {

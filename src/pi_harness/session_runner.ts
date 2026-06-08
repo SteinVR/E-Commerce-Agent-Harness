@@ -15,7 +15,6 @@ import { createTodoTool } from "../pi_extensions/todo/tools.js";
 import { snapshotTextFiles } from "../shared/fs.js";
 import { summarizeError } from "../shared/logging.js";
 import { type AuditLogger } from "./audit_log.js";
-import { createProfileAuthStorage } from "./codex_shared_auth.js";
 import {
   auditLogHasSuccessfulAnswer,
   auditLogHasSuccessfulSideEffect,
@@ -28,7 +27,15 @@ import { MutationPlanGate } from "./mutation_plan_gate.js";
 import { OutcomeReasoningGuard } from "./outcome_reasoning_guard.js";
 import { OutcomeGate } from "./outcome_gate.js";
 import { buildFinalAnswerRecoveryPrompt, buildNativeSystemPrompt, buildTrialPrompt } from "./prompt_builder.js";
-import { type ProfileId, profileRoot, profileSessionsDir } from "./profile_config.js";
+import {
+  type AgentProfileId,
+  OPENCODE_AGENT_ID,
+  opencodeAgentRoot,
+  opencodeSessionsDir,
+  profileRoot,
+  profileSessionsDir,
+} from "./profile_config.js";
+import { createHarnessAuthStorage } from "./provider_auth.js";
 import { prepareWorkspace } from "./runtime_workspace.js";
 import { SkillGate } from "./skill_gate.js";
 import { loadDefaultSkillRegistry } from "./skill_registry.js";
@@ -83,7 +90,7 @@ export type FinalAnswerRecoveryMutationBlock = {
 export type TrialRunOutcome = {
   trialId: string;
   taskId: string;
-  profileId: ProfileId;
+  profileId: AgentProfileId;
   elapsedMs: number;
   auditPath: string;
   workspacePath: string;
@@ -94,11 +101,19 @@ export type TrialRunOutcome = {
   error?: string;
 };
 
+function agentDirFor(profileId: AgentProfileId): string {
+  return profileId === OPENCODE_AGENT_ID ? opencodeAgentRoot() : profileRoot(profileId);
+}
+
+function sessionsDirFor(profileId: AgentProfileId): string {
+  return profileId === OPENCODE_AGENT_ID ? opencodeSessionsDir() : profileSessionsDir(profileId);
+}
+
 export async function runTrialSession(options: {
   config: HarnessConfig;
   proxy: BitgnProxyClient;
   trial: TrialInfo;
-  profileId: ProfileId;
+  profileId: AgentProfileId;
   audit: AuditLogger;
   sideEffectRecovery?: boolean | undefined;
 }): Promise<TrialRunOutcome> {
@@ -139,17 +154,19 @@ export async function runTrialSession(options: {
     await audit.saveArtifact(`workspace_snapshot_${trial.task_id}.json`, workspace.snapshot);
     await audit.event({ type: "prompt_assembled", prompt, instruction: trial.instruction });
 
-    const authStorage = createProfileAuthStorage(profileId);
+    const authStorage = createHarnessAuthStorage(profileId, config.provider);
     const modelRegistry = ModelRegistry.create(authStorage);
     const model = getModels(config.provider).find((candidate) => candidate.id === config.model);
     if (!model) {
       throw new Error(`model not found for provider=${config.provider} model=${config.model}`);
     }
 
-    const settingsManager = SettingsManager.create(workspace.path, profileRoot(profileId));
+    const agentDir = agentDirFor(profileId);
+    const sessionsDir = sessionsDirFor(profileId);
+    const settingsManager = SettingsManager.create(workspace.path, agentDir);
     const resourceLoader = new DefaultResourceLoader({
       cwd: workspace.path,
-      agentDir: profileRoot(profileId),
+      agentDir,
       settingsManager,
       noContextFiles: true,
       noSkills: true,
@@ -186,14 +203,14 @@ export async function runTrialSession(options: {
     session = (
       await createAgentSession({
         cwd: workspace.path,
-        agentDir: profileRoot(profileId),
+        agentDir,
         model,
         thinkingLevel: config.thinkingLevel as never,
         authStorage,
         modelRegistry,
         resourceLoader,
         settingsManager,
-        sessionManager: SessionManager.create(workspace.path, profileSessionsDir(profileId)),
+        sessionManager: SessionManager.create(workspace.path, sessionsDir),
         customTools,
         tools: toolNames,
         sessionStartEvent: { type: "session_start", reason: "startup" },

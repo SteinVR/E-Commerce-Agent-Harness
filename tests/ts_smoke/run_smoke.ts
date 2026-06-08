@@ -16,6 +16,7 @@ import { sessionSubmissionBlockers } from "../../src/pi_harness/session_submissi
 import { shouldRunFinalAnswerRecovery, type TrialRunOutcome } from "../../src/pi_harness/session_runner.js";
 import { type ScheduledJobFinal } from "../../src/pi_harness/session_scheduler.js";
 import { loadDefaultSkillRegistry } from "../../src/pi_harness/skill_registry.js";
+import { OPENAI_CODEX_PROVIDER, OPENCODE_AGENT_ID, OPENCODE_GO_PROVIDER } from "../../src/pi_harness/profile_config.js";
 import { BITGN_TOOL_NAMES, createBitgnTrialTools } from "../../src/pi_extensions/bitgn_trial_tools/tools.js";
 import { createTodoTool } from "../../src/pi_extensions/todo/tools.js";
 
@@ -40,6 +41,14 @@ function mutationPlanChecks(
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "bitgn-pi-smoke-"));
   const config = { ...harnessConfigFromEnv({}), logsDir: root, runtimeLogsDir: join(root, "runtime") };
+  assert.equal(config.provider, OPENCODE_GO_PROVIDER);
+  assert.equal(config.model, "deepseek-v4-pro");
+  assert.deepEqual(config.profiles, [OPENCODE_AGENT_ID]);
+  const codexConfig = harnessConfigFromEnv({ PI_PROVIDER: OPENAI_CODEX_PROVIDER });
+  assert.equal(codexConfig.model, "gpt-5.4-mini");
+  assert.deepEqual(codexConfig.profiles, ["pi-3", "pi-2", "pi-1"]);
+  assert.deepEqual(harnessConfigFromEnv({ PI_PROFILES: "pi-1", PI_PROFILE_GROUPS: "pi-1" }).profiles, [OPENCODE_AGENT_ID]);
+  assert.equal(harnessConfigFromEnv({ PI_PROVIDER: OPENAI_CODEX_PROVIDER, PI_MODEL: "custom-model" }).model, "custom-model");
   const activeTaskToolNames = BITGN_TOOL_NAMES as readonly string[];
 
   assert.ok(activeTaskToolNames.includes("answer"));
