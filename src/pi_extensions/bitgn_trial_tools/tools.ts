@@ -3,6 +3,8 @@ import { Type } from "typebox";
 
 import { type AuditLogger } from "../../pi_harness/audit_log.js";
 import { type BitgnProxyClient } from "../../pi_harness/bitgn_proxy_client.js";
+import { type ChecklistGate } from "../../pi_harness/checklist_gate.js";
+import { type CodeActGate } from "../../pi_harness/codeact_gate.js";
 import {
   type MutationPlanGate,
   type MutationPlanInput,
@@ -32,6 +34,8 @@ export const BITGN_TOOL_NAMES = [
 
 export type BitgnToolName = (typeof BITGN_TOOL_NAMES)[number];
 
+export const READ_ONLY_BITGN_TOOL_NAMES = ["context", "tree", "list", "read", "search", "find"] as const;
+
 export type TrialToolContext = {
   proxy: BitgnProxyClient;
   audit: AuditLogger;
@@ -41,6 +45,9 @@ export type TrialToolContext = {
   reasoningGuard: OutcomeReasoningGuard;
   skillGate: SkillGate;
   mutationBlockReason?: (() => string | undefined) | undefined;
+  checklistGate?: ChecklistGate | undefined;
+  codeActGate?: CodeActGate | undefined;
+  includeTools?: readonly BitgnToolName[] | undefined;
 };
 
 type TextDetails = Record<string, unknown>;
@@ -84,7 +91,7 @@ async function audited<TParams extends Record<string, unknown>>(
 }
 
 export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
-  return [
+  const tools = [
     defineTool({
       name: "context",
       label: "Task Context",
@@ -395,6 +402,13 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
           if (!answerSkillValidation.allowed) {
             throw new Error(answerSkillValidation.reason);
           }
+          const checklistValidation = ctx.checklistGate?.finalAnswerValidation();
+          if (checklistValidation) {
+            await ctx.audit.event({ type: "final_checklist_validation", ...checklistValidation });
+            if (!checklistValidation.allowed) {
+              throw new Error(checklistValidation.reason);
+            }
+          }
           const validation = ctx.outcomeGate.finalAnswerDecision(params.outcome as AnswerOutcome, {
             blockOkReason:
               params.outcome === "OUTCOME_OK"
@@ -431,6 +445,8 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       },
     }),
   ];
+  const include = ctx.includeTools ? new Set(ctx.includeTools) : undefined;
+  return include ? tools.filter((tool) => include.has(tool.name as BitgnToolName)) : tools;
 }
 
 function outcomeSchema() {
@@ -517,6 +533,10 @@ async function recordSuccessfulMutation(
   await ctx.audit.event({ type: "mutation_plan_consumed", ...consumed, mutation_plan: ctx.mutationPlanGate.snapshot() });
   const skillMark = ctx.skillGate.recordMutation(tool);
   await ctx.audit.event({ type: "skill_gate_mark", ...skillMark, skill_gate: ctx.skillGate.snapshot() });
+  const revision = ctx.codeActGate?.recordMutation();
+  if (revision !== undefined) {
+    await ctx.audit.event({ type: "codeact_workspace_revision", revision, mutation_tool: tool });
+  }
 }
 
 function mutationRequest(tool: MutationToolName, params: Record<string, unknown>): MutationRequest {

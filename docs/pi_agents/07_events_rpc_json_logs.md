@@ -70,7 +70,7 @@ npm run pi:profile -- pi-2 -- --mode json "List files" 2>/dev/null | jq -c 'sele
 
 Если нет `session_resources`, нельзя доказать context isolation. Если нет `active_tools`, нельзя доказать, что shell/local tools не попали agent-visible surface.
 
-Если trial нельзя безопасно закрыть, audit пишет `trial_closure_skipped`, а session/playground report сохраняет outcome как `closed=false` с closure reason, audit path, scheduler attempts и Pi session state fields. Такие строки нужны для диагностики и не являются сабмитом.
+Если trial нельзя безопасно закрыть, audit пишет `trial_closure_skipped`, а session/session-smoke report сохраняет outcome как `closed=false` с closure reason, audit path, scheduler attempts и Pi session state fields. Такие строки нужны для диагностики и не являются сабмитом.
 
 ## Связи
 

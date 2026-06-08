@@ -13,6 +13,7 @@ import {
   defaultModelForProvider,
   projectRoot,
 } from "./profile_config.js";
+import { DEFAULT_HARNESS_MODE, assertHarnessMode, type HarnessMode } from "./harness_mode.js";
 
 export const DEFAULT_BENCHMARK_ID = "bitgn/pac1-dev";
 export const DEFAULT_BITGN_HOST = "https://api.bitgn.com";
@@ -34,6 +35,7 @@ export type HarnessConfig = {
   trialTimeoutMs: number;
   stallTimeoutMs: number;
   maxRetries: number;
+  mode: HarnessMode;
   logsDir: string;
   runtimeLogsDir: string;
   reportsDir: string;
@@ -63,6 +65,7 @@ export function harnessConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Harn
     trialTimeoutMs: parsePositiveIntAtLeast(env.TRIAL_TIMEOUT_MS, DEFAULT_TRIAL_TIMEOUT_MS, BASELINE_TRIAL_TIMEOUT_MS),
     stallTimeoutMs: parsePositiveIntAtLeast(env.STALL_TIMEOUT_MS, DEFAULT_STALL_TIMEOUT_MS, BASELINE_TRIAL_TIMEOUT_MS),
     maxRetries: parsePositiveInt(env.MAX_RETRIES, DEFAULT_MAX_RETRIES),
+    mode: env.PI_HARNESS_MODE ? assertHarnessMode(env.PI_HARNESS_MODE) : DEFAULT_HARNESS_MODE,
     logsDir: join(root, "logs"),
     runtimeLogsDir: join(root, "logs", "runtime"),
     reportsDir: join(root, "logs", "project", "reports"),

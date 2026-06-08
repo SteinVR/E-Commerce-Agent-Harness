@@ -9,7 +9,7 @@ export const ANSWER_OUTCOMES = [
 export type AnswerOutcome = (typeof ANSWER_OUTCOMES)[number];
 
 export type OutcomeGateState = "UNKNOWN" | AnswerOutcome;
-export type OutcomeDecisionSource = "outcome_tool" | "answer_tool";
+export type OutcomeDecisionSource = "outcome_tool" | "answer_tool" | "commit_solution_tool";
 export type MutationToolName = "write" | "delete" | "mkdir" | "move";
 
 export type OutcomeGateDecision = {

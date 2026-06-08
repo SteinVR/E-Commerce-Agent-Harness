@@ -126,10 +126,6 @@ export class BitgnProxyClient {
     return this.call("submit_run", { run_id: runId, force });
   }
 
-  async startPlayground(benchmarkId: string, taskId: string): Promise<TrialInfo> {
-    return this.call<TrialInfo>("start_playground", { benchmark_id: benchmarkId, task_id: taskId });
-  }
-
   async startTrial(trialId: string): Promise<TrialInfo> {
     return this.call<TrialInfo>("start_trial", { trial_id: trialId });
   }

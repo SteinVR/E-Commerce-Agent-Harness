@@ -5,6 +5,7 @@ import { ensureDir, writeJson } from "../shared/fs.js";
 import { type AuditValidationResult } from "./audit_validator.js";
 import { type TrialResult } from "./bitgn_proxy_client.js";
 import { type HarnessConfig } from "./config.js";
+import { DEFAULT_HARNESS_MODE, type HarnessMode } from "./harness_mode.js";
 import { type TrialRunOutcome } from "./session_runner.js";
 import {
   type ScheduledJobFinal,
@@ -35,7 +36,7 @@ export type ReportedTrialOutcome = TrialRunOutcome & {
   closureSkippedReason?: string;
 };
 
-export type PlaygroundSuiteOutcome = TrialRunOutcome | ScoredTrialOutcome;
+export type SessionSmokeOutcome = TrialRunOutcome | ScoredTrialOutcome;
 
 export type OutcomeSummary = {
   total: number;
@@ -52,7 +53,8 @@ export type OutcomeSummary = {
 export type OutcomeReportDocument = {
   report_id: string;
   run_name: string;
-  mode: "session" | "playground-suite";
+  mode: "session" | "session-smoke";
+  harness_mode: HarnessMode;
   timestamp: string;
   summary: OutcomeSummary;
   scheduler_events: SchedulerEvent[];
@@ -62,7 +64,8 @@ export type OutcomeReportDocument = {
 type RunManifest = {
   report_id: string;
   run_name: string;
-  mode: "session" | "playground-suite";
+  mode: "session" | "session-smoke";
+  harness_mode: HarnessMode;
   timestamp: string;
   legacy_report_path: string;
   legacy_tsv_path: string;
@@ -198,7 +201,7 @@ export class OutcomeProgressTracker {
   }
 }
 
-export function reportedOutcomesFromFinals(finals: Array<ScheduledJobFinal<PlaygroundSuiteOutcome>>): ReportedTrialOutcome[] {
+export function reportedOutcomesFromFinals(finals: Array<ScheduledJobFinal<SessionSmokeOutcome>>): ReportedTrialOutcome[] {
   return finals.flatMap((final) => (final.value ? [reportedOutcomeFromFinal(final.value, final)] : []));
 }
 
@@ -247,9 +250,10 @@ export async function writeOutcomeReport(
   config: HarnessConfig,
   reportId: string,
   runName: string,
-  mode: "session" | "playground-suite",
+  mode: "session" | "session-smoke",
   outcomes: ReportedTrialOutcome[],
   schedulerEvents: SchedulerEvent[] = [],
+  harnessMode: HarnessMode = DEFAULT_HARNESS_MODE,
 ): Promise<void> {
   const reportDir = join(config.logsDir, "sessions");
   await ensureDir(reportDir);
@@ -261,6 +265,7 @@ export async function writeOutcomeReport(
     report_id: reportId,
     run_name: runName,
     mode,
+    harness_mode: harnessMode,
     timestamp,
     summary,
     scheduler_events: schedulerEvents,
@@ -290,6 +295,7 @@ export async function writeRunCentricReportDocument(
     reportId: report.report_id,
     runName: report.run_name,
     mode: report.mode,
+    harnessMode: report.harness_mode,
     timestamp: report.timestamp,
     summary: report.summary,
     legacyJsonPath: legacyPaths?.legacyJsonPath ?? join(config.logsDir, "sessions", `${report.report_id}.json`),
@@ -362,13 +368,14 @@ export function summarizeOutcomes(outcomes: ReportedTrialOutcome[]): OutcomeSumm
 
 function formatOutcomesTsv(outcomes: ReportedTrialOutcome[]): string {
   const rows = [
-    "task_id\ttrial_id\tprofile\tattempt\tretry_reasons\tscore\tscore_available\tstate\tanswered\taudit_ok\terror\taudit\tscore_detail\tclosed\tclosure_reason\tsession_id\tsession_file\tprofile_attempts",
+    "task_id\ttrial_id\tharness_mode\tprofile\tattempt\tretry_reasons\tscore\tscore_available\tstate\tanswered\taudit_ok\terror\taudit\tscore_detail\tclosed\tclosure_reason\tsession_id\tsession_file\tprofile_attempts",
   ];
   for (const outcome of outcomes) {
     rows.push(
       [
         outcome.taskId,
         outcome.trialId,
+        outcome.harnessMode,
         outcome.profileId,
         String(outcome.attempt ?? 1),
         (outcome.retryReasons ?? []).join("|"),
@@ -396,7 +403,8 @@ async function writeRunCentricReport(input: {
   report: unknown;
   reportId: string;
   runName: string;
-  mode: "session" | "playground-suite";
+  mode: "session" | "session-smoke";
+  harnessMode: HarnessMode;
   timestamp: string;
   summary: OutcomeSummary;
   legacyJsonPath: string;
@@ -442,6 +450,7 @@ async function writeRunCentricReport(input: {
     report_id: input.reportId,
     run_name: input.runName,
     mode: input.mode,
+    harness_mode: input.harnessMode,
     timestamp: input.timestamp,
     legacy_report_path: input.legacyJsonPath,
     legacy_tsv_path: input.legacyTsvPath,
@@ -810,9 +819,6 @@ function attemptKind(auditPath: string): string {
   }
   if (dirName.includes("recovery")) {
     return "recovery";
-  }
-  if (dirName.includes("playground")) {
-    return "playground";
   }
   if (dirName.includes("session")) {
     return "session";

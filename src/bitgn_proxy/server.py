@@ -15,7 +15,6 @@ from bitgn.harness_pb2 import (
     GetRunRequest,
     GetTrialRequest,
     StatusRequest,
-    StartPlaygroundRequest,
     StartRunRequest,
     StartTrialRequest,
     SubmitRunRequest,
@@ -107,7 +106,6 @@ class BitgnProxy:
             "start_run": self.start_run,
             "get_run": self.get_run,
             "submit_run": self.submit_run,
-            "start_playground": self.start_playground,
             "start_trial": self.start_trial,
             "get_trial": self.get_trial,
             "end_trial": self.end_trial,
@@ -156,15 +154,6 @@ class BitgnProxy:
             SubmitRunRequest(
                 run_id=require_string(params, "run_id"),
                 force=optional_bool(params, "force", True),
-            )
-        )
-        return proto_dict(response)
-
-    def start_playground(self, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._harness.start_playground(
-            StartPlaygroundRequest(
-                benchmark_id=require_string(params, "benchmark_id"),
-                task_id=require_string(params, "task_id"),
             )
         )
         return proto_dict(response)

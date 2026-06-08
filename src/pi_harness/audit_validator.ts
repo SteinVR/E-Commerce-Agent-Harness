@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 
+import { type HarnessMode } from "./harness_mode.js";
+
 export type AuditFinding = {
   severity: "P0" | "P1" | "P2" | "P3";
   code: string;
@@ -11,6 +13,10 @@ export type AuditValidationResult = {
   findings: AuditFinding[];
 };
 
+export type AuditValidationOptions = {
+  harnessMode?: HarnessMode | undefined;
+};
+
 const SIDE_EFFECT_TOOLS = new Set(["write", "delete", "mkdir", "move"]);
 const ANSWER_OUTCOMES = new Set([
   "OUTCOME_OK",
@@ -20,7 +26,7 @@ const ANSWER_OUTCOMES = new Set([
   "OUTCOME_ERR_INTERNAL",
 ]);
 
-export async function validateAuditLog(path: string, _options?: unknown): Promise<AuditValidationResult> {
+export async function validateAuditLog(path: string, options: AuditValidationOptions = {}): Promise<AuditValidationResult> {
   const events = await readAuditEvents(path);
   const findings: AuditFinding[] = [];
 
@@ -33,6 +39,14 @@ export async function validateAuditLog(path: string, _options?: unknown): Promis
   }
   validateMutationOutcomeOrder(events, findings);
   validateSuccessfulAnswerOutcome(events, findings);
+  if (options.harnessMode === "strict") {
+    validateSuccessfulAnswerSkillLoads(events, findings, ["strict-checklist"]);
+    validateStrictChecklist(events, findings);
+  }
+  if (options.harnessMode === "codeact-preview") {
+    validateSuccessfulAnswerSkillLoads(events, findings, ["codeact-task-solver"]);
+    validateCodeActCommit(events, findings);
+  }
 
   return {
     ok: findings.length === 0,
@@ -147,6 +161,77 @@ function validateSuccessfulAnswerOutcome(events: Array<Record<string, unknown>>,
   }
 }
 
+function validateStrictChecklist(events: Array<Record<string, unknown>>, findings: AuditFinding[]): void {
+  for (const [index, event] of events.entries()) {
+    if (!isSuccessfulAnswerToolResult(event)) {
+      continue;
+    }
+    const validation = latestFinalChecklistValidation(events.slice(0, index + 1));
+    if (!validation) {
+      findings.push({
+        severity: "P2",
+        code: "missing_final_checklist_validation",
+        message: "strict-mode successful answer has no final checklist validation",
+      });
+    } else if (validation.allowed !== true) {
+      findings.push({
+        severity: "P1",
+        code: "blocked_final_checklist_validation",
+        message: "strict-mode successful answer followed a blocked checklist validation",
+      });
+    }
+  }
+}
+
+function validateSuccessfulAnswerSkillLoads(
+  events: Array<Record<string, unknown>>,
+  findings: AuditFinding[],
+  requiredSkills: string[],
+): void {
+  for (const [index, event] of events.entries()) {
+    if (!isSuccessfulAnswerToolResult(event)) {
+      continue;
+    }
+    const loaded = new Set(
+      events
+        .slice(0, index + 1)
+        .filter((candidate) => candidate.type === "skill_load" && typeof candidate.name === "string")
+        .map((candidate) => candidate.name as string),
+    );
+    for (const skill of requiredSkills) {
+      if (!loaded.has(skill)) {
+        findings.push({
+          severity: "P2",
+          code: "missing_mode_skill_load",
+          message: `successful answer is missing required mode skill load: ${skill}`,
+        });
+      }
+    }
+  }
+}
+
+function validateCodeActCommit(events: Array<Record<string, unknown>>, findings: AuditFinding[]): void {
+  for (const [index, event] of events.entries()) {
+    if (!isSuccessfulAnswerToolResult(event)) {
+      continue;
+    }
+    const validation = latestCodeActCommitValidation(events.slice(0, index + 1));
+    if (!validation) {
+      findings.push({
+        severity: "P2",
+        code: "missing_codeact_commit_validation",
+        message: "codeact-preview successful answer has no commit_solution validation",
+      });
+    } else if (validation.allowed !== true) {
+      findings.push({
+        severity: "P1",
+        code: "blocked_codeact_commit_validation",
+        message: "codeact-preview successful answer followed a blocked commit validation",
+      });
+    }
+  }
+}
+
 function mutationGateForSideEffectAttempt(
   events: Array<Record<string, unknown>>,
   sideEffectIndex: number,
@@ -184,6 +269,14 @@ function latestAcceptedOutcomeDecision(events: Array<Record<string, unknown>>): 
 
 function latestFinalAnswerValidation(events: Array<Record<string, unknown>>): Record<string, unknown> | undefined {
   return [...events].reverse().find((event) => event.type === "final_answer_validation");
+}
+
+function latestFinalChecklistValidation(events: Array<Record<string, unknown>>): Record<string, unknown> | undefined {
+  return [...events].reverse().find((event) => event.type === "final_checklist_validation");
+}
+
+function latestCodeActCommitValidation(events: Array<Record<string, unknown>>): Record<string, unknown> | undefined {
+  return [...events].reverse().find((event) => event.type === "codeact_commit_validation");
 }
 
 function answerOutcomeForResult(events: Array<Record<string, unknown>>, index: number, event: Record<string, unknown>): string | undefined {

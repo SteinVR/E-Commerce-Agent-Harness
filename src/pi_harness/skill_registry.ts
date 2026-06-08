@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+import { DEFAULT_HARNESS_MODE, policyForHarnessMode, type HarnessMode } from "./harness_mode.js";
 import { projectRoot } from "./profile_config.js";
 
 export type HarnessSkillManifestEntry = {
@@ -58,20 +59,35 @@ export class SkillRegistry {
   }
 }
 
-export async function loadDefaultSkillRegistry(): Promise<SkillRegistry> {
-  return loadSkillRegistry(join(projectRoot(), "src", "pi_harness", "skills"));
+export async function loadDefaultSkillRegistry(mode: HarnessMode = DEFAULT_HARNESS_MODE): Promise<SkillRegistry> {
+  return loadSkillRegistryForMode(mode);
 }
 
-export async function loadSkillRegistry(root: string): Promise<SkillRegistry> {
+export async function loadSkillRegistryForMode(mode: HarnessMode): Promise<SkillRegistry> {
+  return loadSkillRegistry(join(projectRoot(), "src", "pi_harness", "skills"), policyForHarnessMode(mode).skillNames);
+}
+
+export async function loadSkillRegistry(root: string, allowedNames?: readonly string[] | undefined): Promise<SkillRegistry> {
   const entries = await readdir(root, { withFileTypes: true });
   const skills: HarnessSkill[] = [];
+  const allowed = allowedNames ? new Set(allowedNames) : undefined;
   for (const entry of entries) {
     if (!entry.isDirectory()) {
       continue;
     }
-    skills.push(await loadSkillFile(join(root, entry.name, "SKILL.md")));
+    const skill = await loadSkillFile(join(root, entry.name, "SKILL.md"));
+    if (!allowed || allowed.has(skill.name)) {
+      skills.push(skill);
+    }
   }
   skills.sort((a, b) => a.name.localeCompare(b.name));
+  if (allowed) {
+    const loaded = new Set(skills.map((skill) => skill.name));
+    const missing = [...allowed].filter((name) => !loaded.has(name));
+    if (missing.length > 0) {
+      throw new Error(`missing harness skill(s) for mode: ${missing.join(", ")}`);
+    }
+  }
   return new SkillRegistry(skills);
 }
 

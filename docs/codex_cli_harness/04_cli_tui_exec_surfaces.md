@@ -117,7 +117,7 @@ BitGN-PI equivalent:
 
 Good inheritance:
 
-- one narrow automation command for playground/session runs;
+- one narrow automation command for session-smoke/session runs;
 - deterministic config overrides;
 - machine-readable output/report artifacts;
 - debug surface for final prompt/tool context;
@@ -131,4 +131,3 @@ Bad inheritance:
 - treating `codex` subcommands as the stable architecture.
 
 For this project, `src/pi_harness/cli.ts` should stay a harness control plane. The solver should see native BitGN task tools, not a copied CLI surface.
-

@@ -22,7 +22,7 @@ cli.ts
 ```
 
 ## Scripts
-- `cli.ts` -- user-facing `benchmark`, `playground`, `playground-suite`, `session`, `submit`, `probe-session`, and `profile-health` commands.
+- `cli.ts` -- user-facing `benchmark`, `session`, `session-smoke`, `submit`, `probe-session`, and `profile-health` commands.
 - `session_scheduler.ts` -- session-count job queue with default five-way concurrency, retry events, and recoverable infrastructure/profile standby failover.
 - `trial_lifecycle.ts` -- closure-safety rules that prevent `endTrial` after failed or unsafe attempts.
 - `outcome_report.ts` -- scored and left-open outcome attribution, legacy report serialization, run-centric `logs/runs/<report-id>/` indexes, and trial-result audit appenders.
@@ -32,8 +32,8 @@ cli.ts
 - `profile_rotation.ts` -- round-robin profile selection, grouping, and auth/quota/stall failure classification.
 - `audit_log.ts` -- prompt, tool, session, and context audit writer under `logs/runtime/`.
 - `audit_validator.ts` -- answer-only audit validation plus helpers for accepted answers and side-effect detection.
-- `prompt_builder.ts` -- monolithic system prompt and explicit user prompt assembly for trial agents.
-- `skill_registry.ts` -- loads harness-owned skill manifests and bodies for `load_skill`.
+- `prompt_builder.ts` -- mode-specific system prompt and explicit user prompt assembly for trial agents.
+- `skill_registry.ts` -- loads mode-specific harness-owned skill manifests and bodies for `load_skill`.
 - `session_submission.ts` -- guards official session submission until every trial has a valid outcome and clean audit.
 - `runtime_workspace.ts` -- copies the committed native-tool runtime template into per-trial workspaces.
 - `profile_cli.ts` -- profile setup, status, doctor, legacy Codex login/auth-phase, and direct `pi` wrapper commands.
@@ -51,14 +51,14 @@ Useful commands:
 
 ```bash
 npm run benchmark
-npm run playground -- --task-id t01
-npm run playground-suite -- --run-name dev-keyless-sweep-pi3
-npm run playground-suite -- --run-name dev-keyless-sweep-pi3 --parallel 2
-npm run playground-suite -- --run-name dev-keyless-sweep-pi3 --parallel 1 --require-healthy-profiles --health-since-minutes 240
+npm run session-smoke -- --mode standard --task-id t01
+npm run session-smoke -- --mode strict --index 1
+npm run session-smoke -- --mode codeact-preview --run-name codeact-smoke --parallel 1
 npm run session -- --run-name dev-pi3
-npm run session -- --run-name dev-pi3 --parallel 2
+npm run session -- --mode strict --run-name dev-pi3 --parallel 2
 npm run session -- --run-name dev-pi3 --parallel 1 --require-healthy-profiles --health-since-minutes 240
 npm run submit -- --run-id <run_id>
+npm run submit -- --run-id <run_id> --force-submit
 npm run profile-health -- --since-minutes 1440
 npm run profile-health -- --since-minutes 240 --fail-on-unhealthy
 npm run profiles:status
@@ -72,6 +72,14 @@ PI_PROVIDER=openai-codex npm run pi:profile -- pi-1 -- --version
 
 With shared auth enabled, legacy `profiles:login` runs `codex login` against the mapped `CODEX_HOME`; `profiles:auth-phase` is disabled because it would create a separate PI OAuth grant. With `PI_SHARED_CODEX_AUTH=0`, `profiles:auth-phase` starts the PI-local OpenAI Codex OAuth flow far enough to create and print the login URL, then exits without storing credentials.
 
-`playground-suite` and `session` default to `--parallel 5`. With default `opencode-go`, this is one shared runtime id (`opencode`) running multiple sessions, not profile fan-out. With `PI_PROVIDER=openai-codex`, the first configured profile is the primary profile; later configured profiles are standby resources used after recoverable profile/infrastructure failures such as auth, quota, runtime/server, or stall failures.
+`session-smoke` and `session` default to `--parallel 5`. With default `opencode-go`, this is one shared runtime id (`opencode`) running multiple sessions, not profile fan-out. With `PI_PROVIDER=openai-codex`, the first configured profile is the primary profile; later configured profiles are standby resources used after recoverable profile/infrastructure failures such as auth, quota, runtime/server, or stall failures.
 
-`endTrial` is guarded by closure safety: the harness closes a trial only after an accepted answer, clean audit validation, and no provider/profile/runtime error. Unsafe attempts are left open, emit `trial_closure_skipped`, remain in session/playground reports as `closed=false`, preserve Pi session state artifacts, and block run submission.
+Harness modes:
+
+- `standard` -- default native-tool flow with outcome, mutation_plan, final-answer recovery, and self-review gates.
+- `strict` -- standard flow plus the ordered `checklist` tool and `strict-checklist` skill.
+- `codeact-preview` -- read-only native task tools plus `run_solver` and `commit_solution`; commit replays through shared policy gates.
+
+The active mode is recorded in audit logs, system prompt artifacts, and session reports as `harness_mode`.
+
+`endTrial` is guarded by closure safety: the harness closes a trial only after an accepted answer, clean audit validation, and no provider/profile/runtime error. Unsafe attempts are left open, emit `trial_closure_skipped`, remain in session/session-smoke reports as `closed=false`, preserve Pi session state artifacts, and block run submission.

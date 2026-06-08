@@ -60,6 +60,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 - Keep skills harness-owned, not task data.
 - Load skills lazily from a compact manifest.
 - Do not preload unrelated domain skills.
+- Route each harness mode through its own prompt, skill, and tool bundle; do not merge `standard`, `strict`, and `codeact-preview` into one always-on surface.
 - Use the Native SystemPrompt as the main behavioral guide.
 - Make accepted `answer` the hard completion contract.
 - Keep completion validation simple: missing accepted `answer` is the blocking audit failure.
@@ -73,7 +74,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 - Keep trial AGENTS.md authoritative for task-specific environment rules.
 - Make the Pi Harness system prompt competition-specific, not generic Pi coding-assistant text.
 - Present tools compactly by plane: task workspace tools, harness tools, and skills.
-- Defer CodeAct; task side effects must still go through task workspace tools.
+- Keep `standard` and `strict` on task workspace mutation tools; let `codeact-preview` switch to proposal/commit flow while the shared policy controller still enforces the mutation gates.
 
 #### Parallelism
 
@@ -90,7 +91,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 - Missing accepted `answer` should first trigger same-agent final-answer recovery, asking the current agent to submit `answer`.
 - If a profile, quota, auth, server/runtime, stall, provider, or unknown attempt error occurs, the trial must be left open and the run must not be submitted.
 - Failed or unsafe attempts must preserve enough state for post-mortem or manual recovery: audit path, workspace snapshots, Pi session ID/file path, and a persisted Pi session-state artifact.
-- Session and playground-suite reports must retain unsafe final attempts as left-open outcomes with closure reason, scheduler attempt attribution, audit path, Pi session ID, and Pi session file path; reporting must not silently drop an unclosed trial.
+- Session and session-smoke reports must retain unsafe final attempts as left-open outcomes with closure reason, scheduler attempt attribution, audit path, Pi session ID, and Pi session file path; reporting must not silently drop an unclosed trial.
 - Retries/failover are allowed after failed recovery or provider/profile/runtime failure; missing answer itself should not immediately abandon the current agent state.
 - `submitRun` must not be forced by default. Submission is allowed only after every expected trial has a closure-safe scored outcome and answer-only audit success.
 - Harness timeouts must not be shorter than 20 minutes per trial. Any stall watchdog default or configured floor must be at least that baseline unless the user explicitly approves a lower competition-mode timeout.
@@ -100,7 +101,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 ## 2. Project Body
 
 - **Type:** Automated benchmark harness plus Pi custom tool layer.
-- **Primary interface:** CLI commands for `benchmark`, `playground`, `session`, and `submit`.
+- **Primary interface:** CLI commands for `benchmark`, `session`, `session-smoke`, and `submit`.
 - **Agent runtime:** Programmatic Pi Coding Agent session, not Codex CLI.
 - **Default model provider:** Pi `opencode-go` provider through `OPENCODE_API_KEY`.
 - **Legacy model provider:** Pi `openai-codex` through ChatGPT OAuth remains available via `PI_PROVIDER=openai-codex`.
@@ -112,7 +113,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 ## 3. User Workflow
 
 1. User loads `.env` with `OPENCODE_API_KEY`; for legacy Codex fallback, user logs into one or more Pi ChatGPT/Codex profiles.
-2. User runs a single playground task to smoke-test the harness.
+2. User runs a single `session-smoke` task to smoke-test the harness.
 3. Harness starts a BitGN trial through the BitGN Harness API.
 4. Harness creates a fresh task workspace from the runtime template.
 5. Harness starts a Pi agent session with:
@@ -123,7 +124,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
    - no local shell/file tools for task data.
 6. Agent solves the task using native trial tools and must finish through the native `answer` tool.
 7. Harness ends the trial only after a closure-safe attempt; otherwise it leaves the trial open, preserves agent state, writes logs, and blocks submission.
-8. Session orchestration runs configured parallel sessions through the active runtime; in legacy Codex mode it uses the primary healthy profile and standby profiles for recoverable profile/infrastructure failover.
+8. Session orchestration runs configured parallel sessions through the active runtime; in legacy Codex mode it uses the primary healthy profile and standby profiles for recoverable profile/infrastructure failover. The `HarnessMode` router reattaches the mode-specific prompt, skills, and tool plane at session start.
 9. User runs full `bitgn/pac1-dev` sessions, studies failed tasks, and updates prompt/skills/tooling.
 
 ---
@@ -178,7 +179,7 @@ The support tool surface is intentionally small:
 | `todo` | Maintain a soft ordered plan similar to Codex `update_plan`. |
 | `load_skill` | Load harness-owned skill instructions lazily from the manifest. |
 
-The agent submits the outcome through `answer.outcome`.
+The agent submits the outcome through `answer.outcome` in `standard` and `strict`, or through the validated CodeAct proposal in `codeact-preview`.
 
 ### Tool Boundary Rules
 
@@ -188,12 +189,18 @@ The agent submits the outcome through `answer.outcome`.
 - Agent-facing prompts must not explain proxy, transport, remote/local mechanics, or local skill-file exceptions.
 - Tool results should be formatted for direct reasoning, but details should retain structured data for logs.
 - Unsupported runtime operations return explicit tool errors rather than silently falling back.
-- `answer` is the only successful completion path for a trial.
+- The mode-specific completion path is the only successful completion path for a trial: `answer` in `standard` and `strict`, `commit_solution` in `codeact-preview`.
 - Basic `answer.refs` validation rejects planning/support refs.
 
 ### Local Python Support
 
 The project still supports a Python environment for orchestration, proxy code, tests, and optional scratch computation. Scratch computation must be explicit and isolated; it must not become another way to read or mutate BitGN task data outside the native trial tools.
+
+### Harness Modes
+
+- `standard` is the default demo mode. It keeps the native tool flow, outcome gate, and self-review gate.
+- `strict` attaches the checklist layer, ordered checkpoints, and the strict-mode skill bundle.
+- `codeact-preview` attaches the CodeAct proposal/commit layer, the `codeact-task-solver` skill, and a read-only native tool plane.
 
 ---
 
@@ -204,7 +211,7 @@ The project still supports a Python environment for orchestration, proxy code, t
 Owns user-facing commands and session execution.
 
 Responsibilities:
-- parse benchmark/session/playground commands,
+- parse benchmark/session/session-smoke commands,
 - choose provider/runtime/profile/model/thinking settings,
 - create per-trial workspaces,
 - start Pi agent sessions,
@@ -216,7 +223,7 @@ Responsibilities:
 Owns all BitGN HarnessService and Runtime RPC calls.
 
 Responsibilities:
-- `get_benchmark`, `start_run`, `start_trial`, `start_playground`, `end_trial`, `submit_run`,
+- `get_benchmark`, `start_run`, `start_trial`, `end_trial`, `submit_run`,
 - runtime operations for PCM and later mini harnesses,
 - map transport/protobuf errors to structured proxy errors,
 - provide a stable JSON protocol to the TypeScript Pi layer.
@@ -304,7 +311,7 @@ src/
 tests/
 ├── proxy/                       # Python proxy tests with mocked clients
 ├── tools/                       # Tool schema/format tests
-└── smoke/                       # Minimal playground/session smoke tests
+└── smoke/                       # Minimal session/session-smoke tests
 ```
 
 The exact physical layout may be adjusted during W1B if Pi package discovery imposes a clearer convention.
