@@ -1,8 +1,8 @@
-# Install, Auth, CLI Profiles
+# Install, Auth, CLI Runtime
 
 ## Зона ответственности
 
-Этот файл отвечает за запуск Pi как CLI и за проектную модель профилей `pi-1` ... `pi-6`: где лежит auth, как выполнять login/status/doctor, как запускать Pi под конкретным профилем.
+Этот файл отвечает за запуск Pi как CLI, default `opencode-go` runtime и legacy Codex-профили `pi-1` ... `pi-6`: где лежит auth, как выполнять login/status/doctor, как запускать Pi под конкретным Codex-профилем.
 
 Raw upstream: [quickstart.md](upstream/quickstart.md), [usage.md](upstream/usage.md), [providers.md](upstream/providers.md), [settings.md](upstream/settings.md).
 
@@ -19,43 +19,57 @@ npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 Проверки:
 
 ```bash
+set -a && source .env && set +a
 npm run profiles:doctor
-npm run pi:profile -- pi-2 -- --version
+npm run profiles:status
 ```
 
-## Проектные профили
+Для legacy Codex-пути:
 
-Профили живут под `.pi/profiles/pi-N` и изолируют:
+```bash
+PI_PROVIDER=openai-codex npm run pi:profile -- pi-2 -- --version
+```
 
-- `auth.json` -- OAuth/API-key credentials, должен оставаться ignored;
-- `settings.json` -- default provider/model/thinking;
+## Проектный runtime
+
+Текущий default provider: `opencode-go`, модель `deepseek-v4-pro`, auth через `OPENCODE_API_KEY` в окружении. Для него проектные `pi-*` профили не используются: harness работает через общий runtime id `opencode` под `.pi/opencode`.
+
+Opencode runtime изолирует:
+
+- `auth.json` -- runtime auth storage, при default path ключ берется из `OPENCODE_API_KEY`;
+- `sessions/` -- Pi session files для opencode-сессий.
+
+Старый Codex OAuth путь остается доступен через `PI_PROVIDER=openai-codex`. Только этот путь использует профили `.pi/profiles/pi-N`:
+
+- `auth.json` -- OAuth credentials, должен оставаться ignored;
+- `settings.json` -- Codex provider/model/thinking;
 - `sessions/` -- Pi session files для конкретного профиля.
-
-Текущий проектный факт: нормальные runs используют `pi-2`; `pi-3` retired из-за invalidated OAuth token и не должен попадать в обычную ротацию.
 
 ## Команды профилей
 
 ```bash
-npm run profiles:setup
 npm run profiles:status
 npm run profiles:doctor
-npm run profiles:auth-phase -- pi-2
-npm run profiles:login -- pi-2
-npm run pi:profile -- pi-2 -- --version
+PI_PROVIDER=openai-codex npm run profiles:setup
+PI_PROVIDER=openai-codex npm run profiles:auth-phase -- pi-2
+PI_PROVIDER=openai-codex npm run profiles:login -- pi-2
+PI_PROVIDER=openai-codex npm run pi:profile -- pi-2 -- --version
 ```
 
-`profiles:auth-phase` только доказывает, что OAuth flow доходит до URL. Он не сохраняет credentials. Для реального входа нужен `profiles:login`.
+В default `opencode-go` режиме `profiles:status` печатает один runtime `opencode`, а `profiles:doctor` проверяет локальный Pi binary, `.pi/opencode` и наличие auth через env. `profiles:setup` нужен только для подготовки legacy Codex-профилей.
+
+`profiles:auth-phase` только доказывает, что legacy Codex OAuth flow доходит до URL. Он не сохраняет credentials. Для реального Codex входа нужен `profiles:login`. Для default `opencode-go` логин не нужен, нужен `OPENCODE_API_KEY`.
 
 ## Как `pi:profile` изолирует запуск
 
-`profile_cli.ts` запускает локальный Pi binary с переменными:
+`pi:profile` -- wrapper для legacy Codex-профилей. `profile_cli.ts` запускает локальный Pi binary с переменными:
 
 ```bash
 PI_CODING_AGENT_DIR=.pi/profiles/pi-2
 PI_CODING_AGENT_SESSION_DIR=.pi/profiles/pi-2/sessions
 ```
 
-Это отличается от обычного `pi` из shell: обычный запуск может взять глобальный `~/.pi/agent`, глобальные extensions, глобальные skills и чужой auth. Для воспроизводимости harness-проверок используй профильный wrapper.
+Это отличается от обычного `pi` из shell: обычный запуск может взять глобальный `~/.pi/agent`, глобальные extensions, глобальные skills и чужой auth. Для default `opencode-go` harness напрямую использует `.pi/opencode`; для Codex diagnostics используй профильный wrapper.
 
 ## CLI режимы, важные для проекта
 
@@ -68,4 +82,3 @@ PI_CODING_AGENT_SESSION_DIR=.pi/profiles/pi-2/sessions
 - [03_sdk_embedding_session_runner.md](03_sdk_embedding_session_runner.md)
 - [06_models_providers_settings.md](06_models_providers_settings.md)
 - [08_bitgn_pi_integration_notes.md](08_bitgn_pi_integration_notes.md)
-

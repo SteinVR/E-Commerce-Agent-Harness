@@ -11,10 +11,10 @@ Raw upstream: [sessions.md](upstream/sessions.md), [session-format.md](upstream/
 Pi хранит session как append-only JSONL-like entries. Upstream session format описан в [upstream/session-format.md](upstream/session-format.md). В BitGN-PI session manager создается так:
 
 ```typescript
-SessionManager.create(workspace.path, profileSessionsDir(profileId))
+SessionManager.create(workspace.path, sessionsDirFor(profileId))
 ```
 
-Смысл: cwd для agent run -- временный per-trial workspace, но session files уходят в директорию конкретного profile. Это сохраняет profile isolation и не смешивает session state разных OAuth-профилей.
+Смысл: cwd для agent run -- временный per-trial workspace, но session files уходят в provider-aware runtime directory. Для default `opencode-go` это `.pi/opencode/sessions`; для legacy `openai-codex` это `.pi/profiles/pi-N/sessions`.
 
 ## Runtime workspace
 
@@ -32,7 +32,7 @@ Workspace удаляется после trial, но audit artifacts и workspace
 В `session_runner.ts` используется `DefaultResourceLoader`, но с жесткими override:
 
 - `cwd: workspace.path`;
-- `agentDir: profileRoot(profileId)`;
+- `agentDir: agentDirFor(profileId)`;
 - `noContextFiles: true`;
 - `noSkills: true`;
 - `agentsFilesOverride` убирает auto-loaded AGENTS files;
@@ -59,7 +59,7 @@ Upstream Pi поддерживает manual/threshold/overflow compaction и bra
 
 1. `prepareWorkspace()`
 2. `buildTrialPrompt()`
-3. `AuthStorage.create(profileAuthPath(profileId))`
+3. `createHarnessAuthStorage(profileId, config.provider)`
 4. `ModelRegistry.create(authStorage)`
 5. `DefaultResourceLoader(...).reload()`
 6. `createAgentSession(...)`

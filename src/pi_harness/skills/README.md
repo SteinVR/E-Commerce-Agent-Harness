@@ -9,5 +9,5 @@ outcome-decision-checklist/SKILL.md
 ```
 
 ## Files
-- `self-review-gate/SKILL.md` -- final answer self-review checklist.
-- `outcome-decision-checklist/SKILL.md` -- outcome selection checklist used before `outcome` and mutations.
+- `self-review-gate/SKILL.md` -- final self-review guidance that uses `todo` for an explicit six-step review before `answer`, including accepted `mutation_plan` checks when side effects exist.
+- `outcome-decision-checklist/SKILL.md` -- outcome-selection guidance for choosing and recording `outcome` before mutation planning or final answer.

@@ -2,11 +2,12 @@ import { defineTool, type AgentToolResult, type ToolDefinition } from "@earendil
 import { Type } from "typebox";
 
 import { type AuditLogger } from "../../pi_harness/audit_log.js";
+import { type SkillGate } from "../../pi_harness/skill_gate.js";
 import { type HarnessSkill, type SkillRegistry } from "../../pi_harness/skill_registry.js";
 
 type SkillToolDetails = Record<string, unknown>;
 
-export function createLoadSkillTool(registry: SkillRegistry, audit: AuditLogger): ToolDefinition {
+export function createLoadSkillTool(registry: SkillRegistry, audit: AuditLogger, skillGate?: SkillGate): ToolDefinition {
   return defineTool({
     name: "load_skill",
     label: "Load Skill",
@@ -21,7 +22,14 @@ export function createLoadSkillTool(registry: SkillRegistry, audit: AuditLogger)
       await audit.event({ type: "tool_call", tool: "load_skill", params });
       try {
         const skill = registry.load(params.name);
-        await audit.event({ type: "skill_load", name: skill.name, source: skill.source, version: skill.version });
+        const gateLoad = skillGate?.recordSkillLoad(skill.name);
+        await audit.event({
+          type: "skill_load",
+          name: skill.name,
+          source: skill.source,
+          version: skill.version,
+          ...(gateLoad ? { skill_gate_seq: gateLoad.seq, skill_gate: skillGate?.snapshot() } : {}),
+        });
         const result = skillResult(skill);
         await audit.event({
           type: "tool_result",

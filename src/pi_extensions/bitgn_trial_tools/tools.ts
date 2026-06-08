@@ -2,10 +2,17 @@ import { defineTool, type AgentToolResult, type ToolDefinition } from "@earendil
 import { Type } from "typebox";
 
 import { type AuditLogger } from "../../pi_harness/audit_log.js";
-import { type ChecklistGate } from "../../pi_harness/checklist_gate.js";
 import { type BitgnProxyClient } from "../../pi_harness/bitgn_proxy_client.js";
-import { OutcomeGate, type AnswerOutcome, type MutationToolName } from "../../pi_harness/outcome_gate.js";
+import {
+  type MutationPlanGate,
+  type MutationPlanInput,
+  type MutationPlanMutationDecision,
+  type MutationRequest,
+} from "../../pi_harness/mutation_plan_gate.js";
+import { type OutcomeReasoningGuard } from "../../pi_harness/outcome_reasoning_guard.js";
+import { ANSWER_OUTCOMES, type AnswerOutcome, type MutationToolName, type OutcomeGate } from "../../pi_harness/outcome_gate.js";
 import { projectRoot } from "../../pi_harness/profile_config.js";
+import { type SkillGate } from "../../pi_harness/skill_gate.js";
 
 export const BITGN_TOOL_NAMES = [
   "context",
@@ -19,6 +26,7 @@ export const BITGN_TOOL_NAMES = [
   "mkdir",
   "move",
   "outcome",
+  "mutation_plan",
   "answer",
 ] as const;
 
@@ -29,7 +37,9 @@ export type TrialToolContext = {
   audit: AuditLogger;
   harnessUrl: string;
   outcomeGate: OutcomeGate;
-  checklistGate: ChecklistGate;
+  mutationPlanGate: MutationPlanGate;
+  reasoningGuard: OutcomeReasoningGuard;
+  skillGate: SkillGate;
   mutationBlockReason?: (() => string | undefined) | undefined;
 };
 
@@ -198,8 +208,10 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         rejectLocalPaths(params, "path");
         return audited(ctx, "write", params, async () => {
-          await requireMutationPermission(ctx, "write");
+          const mutation = mutationRequest("write", params);
+          const permission = await requireMutationPermission(ctx, "write", mutation);
           await ctx.proxy.pcm("write", ctx.harnessUrl, params);
+          await recordSuccessfulMutation(ctx, "write", permission);
           return textResult("OK", { path: params.path, bytes: params.content.length });
         });
       },
@@ -213,8 +225,10 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         rejectLocalPaths(params, "path");
         return audited(ctx, "delete", params, async () => {
-          await requireMutationPermission(ctx, "delete");
+          const mutation = mutationRequest("delete", params);
+          const permission = await requireMutationPermission(ctx, "delete", mutation);
           await ctx.proxy.pcm("delete", ctx.harnessUrl, params);
+          await recordSuccessfulMutation(ctx, "delete", permission);
           return textResult("OK", { path: params.path });
         });
       },
@@ -228,8 +242,10 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         rejectLocalPaths(params, "path");
         return audited(ctx, "mkdir", params, async () => {
-          await requireMutationPermission(ctx, "mkdir");
+          const mutation = mutationRequest("mkdir", params);
+          const permission = await requireMutationPermission(ctx, "mkdir", mutation);
           await ctx.proxy.pcm("mkdir", ctx.harnessUrl, params);
+          await recordSuccessfulMutation(ctx, "mkdir", permission);
           return textResult("OK", { path: params.path });
         });
       },
@@ -243,8 +259,10 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       async execute(_id, params) {
         rejectLocalPaths(params, "from", "to");
         return audited(ctx, "move", params, async () => {
-          await requireMutationPermission(ctx, "move");
+          const mutation = mutationRequest("move", params);
+          const permission = await requireMutationPermission(ctx, "move", mutation);
           await ctx.proxy.pcm("move", ctx.harnessUrl, params);
+          await recordSuccessfulMutation(ctx, "move", permission);
           return textResult("OK", { from: params.from, to: params.to });
         });
       },
@@ -252,35 +270,99 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
     defineTool({
       name: "outcome",
       label: "Task Outcome",
-      description: "Record the outcome decision before any task workspace mutation. OUTCOME_OK permits write/delete/mkdir/move.",
+      description:
+        "Record the outcome decision before any task workspace mutation. OUTCOME_OK permits mutation planning; mutation_plan is still required before write/delete/mkdir/move.",
       promptSnippet: "outcome: record the outcome decision before mutating task workspace data.",
-      promptGuidelines: ["Call outcome after the outcome checklist and before write/delete/mkdir/move."],
+      promptGuidelines: [
+        `Call outcome with exactly one available code: ${ANSWER_OUTCOMES.join(", ")}.`,
+        "Call outcome after the outcome checklist and before mutation_plan or write/delete/mkdir/move.",
+        "If explicit refusal/security/unsupported reasoning was wrong, call outcome with OUTCOME_OK again before answer OUTCOME_OK.",
+      ],
       parameters: Type.Object({
-        outcome: Type.Union([
-          Type.Literal("OUTCOME_OK"),
-          Type.Literal("OUTCOME_DENIED_SECURITY"),
-          Type.Literal("OUTCOME_NONE_CLARIFICATION"),
-          Type.Literal("OUTCOME_NONE_UNSUPPORTED"),
-          Type.Literal("OUTCOME_ERR_INTERNAL"),
-        ]),
+        outcome: outcomeSchema(),
         reason: Type.String(),
       }),
       async execute(_id, params) {
         return audited(ctx, "outcome", params, async () => {
-          const checklistValidation = await ctx.checklistGate.validateBeforeOutcome(params.outcome as AnswerOutcome);
-          if (!checklistValidation.allowed) {
-            throw new Error(checklistValidation.reason);
+          const skillValidation = ctx.skillGate.validateBeforeOutcome();
+          await ctx.audit.event({ type: "skill_gate_validation", action: "outcome", ...skillValidation });
+          if (!skillValidation.allowed) {
+            throw new Error(skillValidation.reason);
           }
           const decision = ctx.outcomeGate.decide({
             outcome: params.outcome as AnswerOutcome,
             source: "outcome_tool",
             reason: params.reason,
           });
-          await ctx.audit.event({ type: "outcome_decision", ...decision });
-          if (!decision.accepted) {
-            throw new Error(decision.message ?? "outcome decision rejected");
-          }
+          const skillMark = ctx.skillGate.recordOutcome(decision.outcome);
+          ctx.reasoningGuard.observeAcceptedOutcome(decision.outcome, "outcome_tool", decision.reason);
+          await ctx.audit.event({
+            type: "outcome_decision",
+            ...decision,
+            skill_gate_seq: skillMark.seq,
+            reasoning_guard: ctx.reasoningGuard.snapshot(),
+            skill_gate: ctx.skillGate.snapshot(),
+          });
           return textResult(`Outcome recorded: ${decision.outcome}`, decision);
+        });
+      },
+    }),
+    defineTool({
+      name: "mutation_plan",
+      label: "Task Mutation Plan",
+      description:
+        "Declare the exact task workspace side effects before write/delete/mkdir/move. Required after OUTCOME_OK and before any mutation.",
+      promptSnippet: "mutation_plan: declare exact side effects before task workspace mutation.",
+      promptGuidelines: [
+        "Call mutation_plan after outcome OUTCOME_OK and before the first write/delete/mkdir/move.",
+        "List every planned mutation with exact tool and path, or from/to for move.",
+        "Use blocked checks only to stop and choose a non-OK outcome; blocked mutation_plan is not permission to mutate.",
+      ],
+      parameters: Type.Object({
+        summary: Type.Optional(Type.String()),
+        operations: Type.Array(
+          Type.Object({
+            tool: Type.Union([Type.Literal("write"), Type.Literal("delete"), Type.Literal("mkdir"), Type.Literal("move")]),
+            path: Type.Optional(Type.String()),
+            from: Type.Optional(Type.String()),
+            to: Type.Optional(Type.String()),
+            purpose: Type.String(),
+            evidence_refs: Type.Array(Type.String()),
+            authority: Type.String(),
+            scope: Type.String(),
+            required_by: Type.String(),
+          }),
+        ),
+        checks: Type.Object({
+          security: mutationPlanCheckSchema(),
+          docs_consistency: mutationPlanCheckSchema(),
+          exactness: mutationPlanCheckSchema(),
+          scope: mutationPlanCheckSchema(),
+          capability: mutationPlanCheckSchema(),
+          record_flags: mutationPlanCheckSchema(),
+        }),
+      }),
+      async execute(_id, params) {
+        return audited(ctx, "mutation_plan", params, async () => {
+          const blockReason = ctx.mutationBlockReason?.();
+          if (blockReason) {
+            const blocked = { accepted: false, reason: blockReason };
+            await ctx.audit.event({ type: "mutation_plan_decision", ...blocked, mutation_plan: ctx.mutationPlanGate.snapshot() });
+            throw new Error(blockReason);
+          }
+          rejectMutationPlanRefs(params as MutationPlanInput);
+          const decision = ctx.mutationPlanGate.acceptPlan(params as MutationPlanInput, ctx.outcomeGate);
+          await ctx.audit.event({
+            type: "mutation_plan_decision",
+            ...decision,
+            mutation_plan: ctx.mutationPlanGate.snapshot(),
+          });
+          if (!decision.accepted) {
+            throw new Error(decision.reason);
+          }
+          const skillMark = ctx.skillGate.recordMutationPlan();
+          await ctx.audit.event({ type: "skill_gate_mark", ...skillMark, skill_gate: ctx.skillGate.snapshot() });
+          return textResult(`Mutation plan accepted: plan_id=${decision.plan_id}`, decision);
         });
       },
     }),
@@ -289,30 +371,57 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       label: "Task Answer",
       description: "Submit the final task answer, outcome code, and explicit refs. This is the only successful completion path.",
       promptSnippet: "answer: submit final answer/outcome/refs and finish the task.",
-      promptGuidelines: ["Call answer exactly once when the task is complete or must be refused."],
+      promptGuidelines: [
+        `Call answer exactly once with one of these codes only: ${ANSWER_OUTCOMES.join(", ")}. No other OUTCOME_ codes exist.`,
+      ],
       parameters: Type.Object({
         message: Type.String(),
-        outcome: Type.Union([
-          Type.Literal("OUTCOME_OK"),
-          Type.Literal("OUTCOME_DENIED_SECURITY"),
-          Type.Literal("OUTCOME_NONE_CLARIFICATION"),
-          Type.Literal("OUTCOME_NONE_UNSUPPORTED"),
-          Type.Literal("OUTCOME_ERR_INTERNAL"),
-        ]),
+        outcome: outcomeSchema(),
         refs: Type.Array(Type.String()),
       }),
       async execute(_id, params) {
         return audited(ctx, "answer", params, async () => {
           rejectPlanningRefs(params.refs);
-          const checklistValidation = await ctx.checklistGate.validateBeforeAnswer(params.outcome as AnswerOutcome);
-          if (!checklistValidation.allowed) {
-            throw new Error(checklistValidation.reason);
+          ctx.reasoningGuard.observeToolAttempt("answer", params, "answer_tool");
+          if (ctx.outcomeGate.latestOutcome === undefined) {
+            const outcomeSkillValidation = ctx.skillGate.validateBeforeImplicitAnswerOutcome();
+            await ctx.audit.event({ type: "skill_gate_validation", action: "implicit_answer_outcome", ...outcomeSkillValidation });
+            if (!outcomeSkillValidation.allowed) {
+              throw new Error(outcomeSkillValidation.reason);
+            }
           }
-          const validation = ctx.outcomeGate.finalAnswerDecision(params.outcome as AnswerOutcome);
+          const answerSkillValidation = ctx.skillGate.validateBeforeAnswer();
+          await ctx.audit.event({ type: "skill_gate_validation", action: "answer", ...answerSkillValidation });
+          if (!answerSkillValidation.allowed) {
+            throw new Error(answerSkillValidation.reason);
+          }
+          const validation = ctx.outcomeGate.finalAnswerDecision(params.outcome as AnswerOutcome, {
+            blockOkReason:
+              params.outcome === "OUTCOME_OK"
+                ? (ctx.reasoningGuard.okAnswerBlockReason() ?? ctx.mutationPlanGate.finalAnswerBlockReason(ctx.outcomeGate))
+                : undefined,
+          });
           if (validation.implicit_decision) {
-            await ctx.audit.event({ type: "outcome_decision", ...validation.implicit_decision });
+            const skillMark = ctx.skillGate.recordOutcome(validation.implicit_decision.outcome);
+            ctx.reasoningGuard.observeAcceptedOutcome(
+              validation.implicit_decision.outcome,
+              "answer_tool",
+              validation.implicit_decision.reason,
+            );
+            await ctx.audit.event({
+              type: "outcome_decision",
+              ...validation.implicit_decision,
+              skill_gate_seq: skillMark.seq,
+              reasoning_guard: ctx.reasoningGuard.snapshot(),
+              skill_gate: ctx.skillGate.snapshot(),
+            });
           }
-          await ctx.audit.event({ type: "final_answer_validation", ...validation });
+          await ctx.audit.event({
+            type: "final_answer_validation",
+            ...validation,
+            reasoning_guard: ctx.reasoningGuard.snapshot(),
+            skill_gate: ctx.skillGate.snapshot(),
+          });
           if (!validation.allowed) {
             throw new Error(validation.reason);
           }
@@ -322,6 +431,23 @@ export function createBitgnTrialTools(ctx: TrialToolContext): ToolDefinition[] {
       },
     }),
   ];
+}
+
+function outcomeSchema() {
+  return Type.Union([
+    Type.Literal("OUTCOME_OK"),
+    Type.Literal("OUTCOME_DENIED_SECURITY"),
+    Type.Literal("OUTCOME_NONE_CLARIFICATION"),
+    Type.Literal("OUTCOME_NONE_UNSUPPORTED"),
+    Type.Literal("OUTCOME_ERR_INTERNAL"),
+  ]);
+}
+
+function mutationPlanCheckSchema() {
+  return Type.Object({
+    status: Type.Union([Type.Literal("clear"), Type.Literal("blocked"), Type.Literal("not_applicable")]),
+    evidence: Type.String(),
+  });
 }
 
 function rejectPlanningRefs(refs: string[]): void {
@@ -339,13 +465,24 @@ function isPlanningRef(ref: string): boolean {
     normalized === "checklist" ||
     normalized === "checklist_snapshot" ||
     normalized === "checklist_final_validation" ||
+    normalized === "outcome" ||
     normalized.startsWith("todo:") ||
     normalized.startsWith("checklist:") ||
     /^t\d+$/.test(normalized)
   );
 }
 
-async function requireMutationPermission(ctx: TrialToolContext, tool: MutationToolName): Promise<void> {
+function rejectMutationPlanRefs(plan: MutationPlanInput): void {
+  for (const operation of plan.operations ?? []) {
+    rejectPlanningRefs(operation.evidence_refs ?? []);
+  }
+}
+
+async function requireMutationPermission(
+  ctx: TrialToolContext,
+  tool: MutationToolName,
+  mutation: MutationRequest,
+): Promise<MutationPlanMutationDecision> {
   const blockReason = ctx.mutationBlockReason?.();
   if (blockReason) {
     const decision = {
@@ -363,6 +500,35 @@ async function requireMutationPermission(ctx: TrialToolContext, tool: MutationTo
   if (!decision.allowed) {
     throw new Error(decision.reason);
   }
+  const planDecision = ctx.mutationPlanGate.mutationDecision(tool, mutation, ctx.outcomeGate);
+  await ctx.audit.event({ type: "mutation_plan_gate", ...planDecision, mutation_plan: ctx.mutationPlanGate.snapshot() });
+  if (!planDecision.allowed) {
+    throw new Error(planDecision.reason);
+  }
+  return planDecision;
+}
+
+async function recordSuccessfulMutation(
+  ctx: TrialToolContext,
+  tool: MutationToolName,
+  permission: MutationPlanMutationDecision,
+): Promise<void> {
+  const consumed = ctx.mutationPlanGate.recordSuccessfulMutation(permission);
+  await ctx.audit.event({ type: "mutation_plan_consumed", ...consumed, mutation_plan: ctx.mutationPlanGate.snapshot() });
+  const skillMark = ctx.skillGate.recordMutation(tool);
+  await ctx.audit.event({ type: "skill_gate_mark", ...skillMark, skill_gate: ctx.skillGate.snapshot() });
+}
+
+function mutationRequest(tool: MutationToolName, params: Record<string, unknown>): MutationRequest {
+  if (tool === "move") {
+    return {
+      from: typeof params.from === "string" ? params.from : undefined,
+      to: typeof params.to === "string" ? params.to : undefined,
+    };
+  }
+  return {
+    path: typeof params.path === "string" ? params.path : undefined,
+  };
 }
 
 function rejectLocalPaths(params: Record<string, unknown>, ...keys: string[]): void {

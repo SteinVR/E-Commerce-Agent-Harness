@@ -1,4 +1,6 @@
-# Project Documentation
+# External Documentation
+
+Read-only. Do not edit. For project documentation, see [memory_bank/](../memory_bank/).
 
 ## Карта
 

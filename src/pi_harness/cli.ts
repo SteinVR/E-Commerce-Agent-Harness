@@ -7,7 +7,12 @@ import { AuditLogger } from "./audit_log.js";
 import { BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { harnessConfigFromEnv, type HarnessConfig } from "./config.js";
 import { classifyFailure, isRedispatchableFailure, profileHasAuth, ProfileRoundRobin, type FailureClass } from "./profile_rotation.js";
-import { type ProfileId, assertProfileId } from "./profile_config.js";
+import {
+  type AgentProfileId,
+  OPENAI_CODEX_PROVIDER,
+  assertAgentProfileId,
+  assertProfileId,
+} from "./profile_config.js";
 import { runTrialSession, type TrialRunOutcome } from "./session_runner.js";
 import { assertSessionSubmittable } from "./session_submission.js";
 import { auditEventsHaveSuccessfulAnswer, auditLogHasSuccessfulSideEffect } from "./audit_validator.js";
@@ -60,13 +65,17 @@ type ProfileHealth = {
   auditPath?: string | undefined;
 };
 
-const PROGRESS_HEARTBEAT_MS = 30_000;
+const BOOLEAN_OPTIONS = new Set(["fail-on-unhealthy", "live", "no-submit", "require-healthy-profiles"]);
 
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
   const config = harnessConfigFromEnv();
   await ensureDir(config.runtimeLogsDir);
-  await appendRuntimeLog(config, "INFO", `command=${parsed.command} benchmark=${config.benchmarkId} profiles=${config.profiles.join(",")}`);
+  await appendRuntimeLog(
+    config,
+    "INFO",
+    `command=${parsed.command} benchmark=${config.benchmarkId} provider=${config.provider} model=${config.model} agents=${config.profiles.join(",")}`,
+  );
 
   switch (parsed.command) {
     case "benchmark":
@@ -121,7 +130,7 @@ async function cmdBenchmark(config: HarnessConfig, proxy: BitgnProxyClient): Pro
 
 async function cmdPlayground(config: HarnessConfig, proxy: BitgnProxyClient, args: ParsedArgs): Promise<void> {
   const taskId = stringOption(args, "task-id");
-  const primaryProfile = optionProfile(args, config.profiles[0]);
+  const primaryProfile = optionProfile(args, config.profiles[0], config);
   const profiles = new ProfileRoundRobin([primaryProfile, ...config.profiles.filter((profile) => profile !== primaryProfile)]);
   const outcome = await runPlaygroundTaskWithRetries(config, proxy, taskId, profiles, "playground");
   console.log(isScoredTrialOutcome(outcome) ? formatScoredOutcome(outcome) : formatUnscoredOutcome(outcome));
@@ -203,7 +212,8 @@ async function cmdPlaygroundSuite(config: HarnessConfig, args: ParsedArgs): Prom
 
     const jobs = taskIds.map((taskId) => createPlaygroundSuiteJob(config, suiteName, taskId));
     const progress = new OutcomeProgressTracker(jobs.length);
-    const stopProgress = startProgressHeartbeat(progress);
+    const progressLine = startProgressLine(progress);
+    progressLine.render();
     let finals: Array<ScheduledJobFinal<PlaygroundSuiteOutcome>> = [];
     try {
       finals = await runScheduledJobs({
@@ -217,10 +227,11 @@ async function cmdPlaygroundSuite(config: HarnessConfig, args: ParsedArgs): Prom
         },
         onJobFinal: (final) => {
           progress.recordFinal(final, final.value ? reportedOutcomeFromFinal(final.value, final) : undefined);
+          progressLine.render();
         },
       });
     } finally {
-      stopProgress();
+      progressLine.stop();
     }
     const outcomes = reportedOutcomesFromFinals(finals);
 
@@ -236,20 +247,44 @@ async function cmdSession(config: HarnessConfig, args: ParsedArgs): Promise<void
   await requireHealthyProfiles(config, args);
   const parallel = parseSchedulerParallelOption(args.options.parallel);
   const runName = stringOption(args, "run-name");
-  if (args.positionals.length > 0) {
-    throw new Error("session task filters are not supported because filtered runs would be submitted incomplete; use playground-suite for task filters");
+  const taskFilter = new Set(args.positionals);
+  const shouldSubmit = args.options["no-submit"] !== true;
+  if (taskFilter.size > 0 && shouldSubmit) {
+    throw new Error("session task filters require --no-submit because filtered runs would be submitted incomplete");
   }
 
   await withProxy(config, async (proxy) => {
+    const benchmark = await proxy.getBenchmark(config.benchmarkId);
+    const benchmarkTaskIds = benchmark.tasks.map((task) => task.task_id);
+    const missing = [...taskFilter].filter((taskId) => !benchmarkTaskIds.includes(taskId));
+    if (missing.length > 0) {
+      throw new Error(`unknown task id(s): ${missing.join(",")}`);
+    }
     const run = await proxy.startRun(config.benchmarkId, runName, config.bitgnApiKey);
+    if (benchmarkTaskIds.length !== run.trial_ids.length) {
+      throw new Error(
+        `benchmark task count ${benchmarkTaskIds.length} does not match run trial count ${run.trial_ids.length}; cannot map task filters`,
+      );
+    }
+    const trialIds = taskFilter.size > 0
+      ? run.trial_ids.filter((_trialId, index) => taskFilter.has(benchmarkTaskIds[index]!))
+      : run.trial_ids;
     const schedulerEvents: SchedulerEvent[] = [];
     console.log(`run_id: ${run.run_id}`);
-    console.log(`parallel_sessions: ${Math.max(1, Math.min(parallel, run.trial_ids.length || 1))}`);
+    if (taskFilter.size > 0) {
+      console.log(`task_filter: ${[...taskFilter].join(",")}`);
+      console.log(`filtered_trials: ${trialIds.length}/${run.trial_ids.length}`);
+    }
+    console.log(`parallel_sessions: ${Math.max(1, Math.min(parallel, trialIds.length || 1))}`);
+    if (!shouldSubmit) {
+      console.log("submit: disabled (--no-submit)");
+    }
 
-    const jobs = run.trial_ids.map((trialId) => createSessionJob(config, run.run_id, trialId));
+    const jobs = trialIds.map((trialId) => createSessionJob(config, run.run_id, trialId));
     const reportedByJobId = new Map<string, ReportedTrialOutcome>();
     const progress = new OutcomeProgressTracker(jobs.length);
-    const stopProgress = startProgressHeartbeat(progress);
+    const progressLine = startProgressLine(progress);
+    progressLine.render();
     let finals: Array<ScheduledJobFinal<TrialRunOutcome>> = [];
     try {
       finals = await runScheduledJobs({
@@ -266,12 +301,14 @@ async function cmdSession(config: HarnessConfig, args: ParsedArgs): Promise<void
           progress.recordFinal(final, reported);
           if (reported) {
             reportedByJobId.set(final.jobId, reported);
-            console.log(isScoredTrialOutcome(reported) ? formatScoredOutcome(reported) : formatUnscoredOutcome(reported));
+            progressLine.log(isScoredTrialOutcome(reported) ? formatScoredOutcome(reported) : formatUnscoredOutcome(reported));
+          } else {
+            progressLine.render();
           }
         },
       });
     } finally {
-      stopProgress();
+      progressLine.stop();
     }
     const allOutcomes = finals.flatMap((final) => {
       const reported = reportedByJobId.get(final.jobId);
@@ -279,6 +316,10 @@ async function cmdSession(config: HarnessConfig, args: ParsedArgs): Promise<void
     });
 
     await writeOutcomeReport(config, run.run_id, runName, "session", allOutcomes, schedulerEvents);
+    if (!shouldSubmit) {
+      console.log(`not_submitted: run_id=${run.run_id} reason=no-submit`);
+      return;
+    }
     assertSessionSubmittable(run.trial_ids, allOutcomes);
     const submit = await proxy.submitRun(run.run_id, false);
     console.log(`submitted: run_id=${submit.run_id} state=${submit.state}`);
@@ -320,7 +361,7 @@ function createPlaygroundSuiteJob(config: HarnessConfig, suiteName: string, task
 function createSessionJob(config: HarnessConfig, runId: string, trialId: string): ScheduledJob<TrialRunOutcome> {
   let trial: TrialInfo | undefined;
   let sideEffectRecovery = false;
-  let sideEffectRecoveryProfile: ProfileId | undefined;
+  let sideEffectRecoveryProfile: AgentProfileId | undefined;
   return {
     id: trialId,
     label: `session:${trialId}`,
@@ -372,7 +413,7 @@ If the task is not yet satisfied, continue only the missing work from the curren
 function schedulerResultForOutcome<T extends TrialRunOutcome>(
   outcome: T,
   retryReason: string | undefined,
-  options: { retryProfileId?: ProfileId | undefined } = {},
+  options: { retryProfileId?: AgentProfileId | undefined } = {},
 ): SchedulerJobResult<T> {
   return {
     value: outcome,
@@ -424,7 +465,7 @@ async function cmdSubmit(proxy: BitgnProxyClient, args: ParsedArgs): Promise<voi
 }
 
 async function cmdProbeSession(config: HarnessConfig, proxy: BitgnProxyClient, args: ParsedArgs): Promise<void> {
-  const profileId = optionProfile(args, config.profiles[0]);
+  const profileId = optionProfile(args, config.profiles[0], config);
   const live = args.options.live === true;
   const audit = new AuditLogger(config.runtimeLogsDir, `probe_${profileId}`);
   await audit.init();
@@ -469,7 +510,7 @@ async function runOneAttempt(
   config: HarnessConfig,
   proxy: BitgnProxyClient,
   trial: TrialInfo,
-  profileId: ProfileId,
+  profileId: AgentProfileId,
   label: string,
   sideEffectRecovery = false,
 ): Promise<TrialRunOutcome> {
@@ -505,7 +546,7 @@ async function buildProfileHealthRows(config: HarnessConfig, sinceMinutes: numbe
         status: "no_recent_live_evidence",
       }),
       profileId,
-      storedAuth: await profileHasAuth(assertProfileId(profileId)),
+      storedAuth: await profileHasAuth(assertAgentProfileId(profileId), config.provider),
     });
   }
   return rows;
@@ -513,7 +554,7 @@ async function buildProfileHealthRows(config: HarnessConfig, sinceMinutes: numbe
 
 function unhealthyProfiles(config: HarnessConfig, rows: ProfileHealth[]): ProfileHealth[] {
   const configured = new Set(config.profiles);
-  return rows.filter((row) => configured.has(assertProfileId(row.profileId)) && row.status !== "ok");
+  return rows.filter((row) => configured.has(assertAgentProfileId(row.profileId)) && row.status !== "ok");
 }
 
 function formatUnhealthyProfiles(rows: ProfileHealth[], sinceMinutes: number): string {
@@ -743,6 +784,10 @@ function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg.startsWith("--")) {
       const key = arg.slice(2);
+      if (BOOLEAN_OPTIONS.has(key)) {
+        options[key] = true;
+        continue;
+      }
       const next = rest[index + 1];
       if (!next || next.startsWith("--")) {
         options[key] = true;
@@ -796,9 +841,12 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
-function optionProfile(args: ParsedArgs, fallback: ProfileId | undefined): ProfileId {
+function optionProfile(args: ParsedArgs, fallback: AgentProfileId | undefined, config?: HarnessConfig): AgentProfileId {
   const value = args.options.profile;
   if (typeof value === "string") {
+    if (config?.provider !== OPENAI_CODEX_PROVIDER) {
+      throw new Error("--profile is only supported with PI_PROVIDER=openai-codex");
+    }
     return assertProfileId(value);
   }
   if (!fallback) {
@@ -807,12 +855,61 @@ function optionProfile(args: ParsedArgs, fallback: ProfileId | undefined): Profi
   return fallback;
 }
 
-function startProgressHeartbeat(progress: OutcomeProgressTracker, intervalMs = PROGRESS_HEARTBEAT_MS): () => void {
-  const timer = setInterval(() => {
-    console.log(formatProgressSnapshot(progress.snapshot()));
-  }, intervalMs);
-  timer.unref();
-  return () => clearInterval(timer);
+type ProgressLine = {
+  render: () => void;
+  log: (line: string) => void;
+  stop: () => void;
+};
+
+function startProgressLine(progress: OutcomeProgressTracker): ProgressLine {
+  const inline = process.stdout.isTTY === true;
+  let visible = false;
+  let lastText = "";
+
+  const clear = () => {
+    if (!inline || !visible) {
+      return;
+    }
+    process.stdout.write("\r\x1b[2K");
+    visible = false;
+  };
+
+  const render = () => {
+    const text = formatProgressSnapshot(progress.snapshot());
+    if (!inline) {
+      if (text !== lastText) {
+        console.log(text);
+        lastText = text;
+      }
+      return;
+    }
+
+    process.stdout.write(`\r\x1b[2K${fitTerminalLine(text)}`);
+    visible = true;
+  };
+
+  return {
+    render,
+    log(line: string) {
+      clear();
+      console.log(line);
+      render();
+    },
+    stop() {
+      clear();
+    },
+  };
+}
+
+function fitTerminalLine(text: string): string {
+  const columns = process.stdout.columns;
+  if (typeof columns !== "number" || !Number.isFinite(columns) || columns <= 0 || text.length < columns) {
+    return text;
+  }
+  if (columns <= 3) {
+    return text.slice(0, columns);
+  }
+  return `${text.slice(0, columns - 3)}...`;
 }
 
 async function appendRuntimeLog(config: HarnessConfig, level: "INFO" | "WARN" | "ERROR", message: string): Promise<void> {

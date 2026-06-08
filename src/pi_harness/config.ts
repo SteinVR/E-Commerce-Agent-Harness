@@ -1,11 +1,16 @@
 import { join } from "node:path";
 
 import {
-  DEFAULT_MODEL,
+  DEFAULT_PROVIDER,
   DEFAULT_THINKING,
+  OPENCODE_AGENT_ID,
   OPENAI_CODEX_PROVIDER,
+  type AgentProfileId,
+  type HarnessProvider,
   type ProfileId,
+  assertHarnessProvider,
   assertProfileId,
+  defaultModelForProvider,
   projectRoot,
 } from "./profile_config.js";
 
@@ -21,11 +26,11 @@ export type HarnessConfig = {
   bitgnHost: string;
   benchmarkId: string;
   bitgnApiKey: string;
-  provider: typeof OPENAI_CODEX_PROVIDER;
+  provider: HarnessProvider;
   model: string;
   thinkingLevel: string;
-  profiles: ProfileId[];
-  parallelProfileGroups: ProfileId[][];
+  profiles: AgentProfileId[];
+  parallelProfileGroups: AgentProfileId[][];
   trialTimeoutMs: number;
   stallTimeoutMs: number;
   maxRetries: number;
@@ -40,16 +45,21 @@ export type HarnessConfig = {
 
 export function harnessConfigFromEnv(env: NodeJS.ProcessEnv = process.env): HarnessConfig {
   const root = projectRoot();
-  const profiles = parseProfileList(env.PI_PROFILES, DEFAULT_PROFILE_IDS);
+  const provider = assertHarnessProvider(env.PI_PROVIDER || DEFAULT_PROVIDER);
+  const codexProfiles = provider === OPENAI_CODEX_PROVIDER ? parseProfileList(env.PI_PROFILES, DEFAULT_PROFILE_IDS) : [];
+  const profiles: AgentProfileId[] = provider === OPENAI_CODEX_PROVIDER ? codexProfiles : [OPENCODE_AGENT_ID];
+  const parallelProfileGroups: AgentProfileId[][] = provider === OPENAI_CODEX_PROVIDER
+    ? parseProfileGroups(env.PI_PROFILE_GROUPS, codexProfiles)
+    : [[OPENCODE_AGENT_ID]];
   return {
     bitgnHost: env.BITGN_HOST || DEFAULT_BITGN_HOST,
     benchmarkId: env.BENCH_ID || env.BITGN_BENCHMARK_ID || DEFAULT_BENCHMARK_ID,
     bitgnApiKey: env.BITGN_API_KEY || "",
-    provider: OPENAI_CODEX_PROVIDER,
-    model: env.PI_MODEL || DEFAULT_MODEL,
+    provider,
+    model: env.PI_MODEL || defaultModelForProvider(provider),
     thinkingLevel: env.PI_THINKING || DEFAULT_THINKING,
     profiles,
-    parallelProfileGroups: parseProfileGroups(env.PI_PROFILE_GROUPS, profiles),
+    parallelProfileGroups,
     trialTimeoutMs: parsePositiveIntAtLeast(env.TRIAL_TIMEOUT_MS, DEFAULT_TRIAL_TIMEOUT_MS, BASELINE_TRIAL_TIMEOUT_MS),
     stallTimeoutMs: parsePositiveIntAtLeast(env.STALL_TIMEOUT_MS, DEFAULT_STALL_TIMEOUT_MS, BASELINE_TRIAL_TIMEOUT_MS),
     maxRetries: parsePositiveInt(env.MAX_RETRIES, DEFAULT_MAX_RETRIES),

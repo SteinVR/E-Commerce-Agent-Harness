@@ -10,14 +10,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { createBitgnTrialTools } from "../pi_extensions/bitgn_trial_tools/tools.js";
-import { createChecklistTool } from "../pi_extensions/checklist/tools.js";
 import { createLoadSkillTool } from "../pi_extensions/harness_skills/tools.js";
 import { createTodoTool } from "../pi_extensions/todo/tools.js";
 import { snapshotTextFiles } from "../shared/fs.js";
 import { summarizeError } from "../shared/logging.js";
 import { type AuditLogger } from "./audit_log.js";
-import { ChecklistGate } from "./checklist_gate.js";
-import { createProfileAuthStorage } from "./codex_shared_auth.js";
 import {
   auditLogHasSuccessfulAnswer,
   auditLogHasSuccessfulSideEffect,
@@ -26,10 +23,21 @@ import {
 } from "./audit_validator.js";
 import { type BitgnProxyClient, type TrialInfo } from "./bitgn_proxy_client.js";
 import { type HarnessConfig } from "./config.js";
+import { MutationPlanGate } from "./mutation_plan_gate.js";
+import { OutcomeReasoningGuard } from "./outcome_reasoning_guard.js";
 import { OutcomeGate } from "./outcome_gate.js";
 import { buildFinalAnswerRecoveryPrompt, buildNativeSystemPrompt, buildTrialPrompt } from "./prompt_builder.js";
-import { type ProfileId, profileRoot, profileSessionsDir } from "./profile_config.js";
+import {
+  type AgentProfileId,
+  OPENCODE_AGENT_ID,
+  opencodeAgentRoot,
+  opencodeSessionsDir,
+  profileRoot,
+  profileSessionsDir,
+} from "./profile_config.js";
+import { createHarnessAuthStorage } from "./provider_auth.js";
 import { prepareWorkspace } from "./runtime_workspace.js";
+import { SkillGate } from "./skill_gate.js";
 import { loadDefaultSkillRegistry } from "./skill_registry.js";
 
 export const FINAL_ANSWER_RECOVERY_TIMEOUT_MS = 5 * 60 * 1000;
@@ -67,10 +75,6 @@ export function isPromptWatchdogError(error: unknown): error is PromptWatchdogEr
   return error instanceof PromptWatchdogError;
 }
 
-export type FinalAnswerRecoveryMutationBlock = {
-  finalAnswerRecovery: boolean;
-};
-
 export type PromptWithWatchdogFn = (
   session: AgentSession,
   prompt: string,
@@ -79,10 +83,14 @@ export type PromptWithWatchdogFn = (
   audit: AuditLogger,
 ) => Promise<void>;
 
+export type FinalAnswerRecoveryMutationBlock = {
+  finalAnswerRecovery: boolean;
+};
+
 export type TrialRunOutcome = {
   trialId: string;
   taskId: string;
-  profileId: ProfileId;
+  profileId: AgentProfileId;
   elapsedMs: number;
   auditPath: string;
   workspacePath: string;
@@ -93,11 +101,19 @@ export type TrialRunOutcome = {
   error?: string;
 };
 
+function agentDirFor(profileId: AgentProfileId): string {
+  return profileId === OPENCODE_AGENT_ID ? opencodeAgentRoot() : profileRoot(profileId);
+}
+
+function sessionsDirFor(profileId: AgentProfileId): string {
+  return profileId === OPENCODE_AGENT_ID ? opencodeSessionsDir() : profileSessionsDir(profileId);
+}
+
 export async function runTrialSession(options: {
   config: HarnessConfig;
   proxy: BitgnProxyClient;
   trial: TrialInfo;
-  profileId: ProfileId;
+  profileId: AgentProfileId;
   audit: AuditLogger;
   sideEffectRecovery?: boolean | undefined;
 }): Promise<TrialRunOutcome> {
@@ -138,17 +154,19 @@ export async function runTrialSession(options: {
     await audit.saveArtifact(`workspace_snapshot_${trial.task_id}.json`, workspace.snapshot);
     await audit.event({ type: "prompt_assembled", prompt, instruction: trial.instruction });
 
-    const authStorage = createProfileAuthStorage(profileId);
+    const authStorage = createHarnessAuthStorage(profileId, config.provider);
     const modelRegistry = ModelRegistry.create(authStorage);
     const model = getModels(config.provider).find((candidate) => candidate.id === config.model);
     if (!model) {
       throw new Error(`model not found for provider=${config.provider} model=${config.model}`);
     }
 
-    const settingsManager = SettingsManager.create(workspace.path, profileRoot(profileId));
+    const agentDir = agentDirFor(profileId);
+    const sessionsDir = sessionsDirFor(profileId);
+    const settingsManager = SettingsManager.create(workspace.path, agentDir);
     const resourceLoader = new DefaultResourceLoader({
       cwd: workspace.path,
-      agentDir: profileRoot(profileId),
+      agentDir,
       settingsManager,
       noContextFiles: true,
       noSkills: true,
@@ -162,20 +180,22 @@ export async function runTrialSession(options: {
     await resourceLoader.reload();
 
     const outcomeGate = new OutcomeGate();
-    const checklistGate = new ChecklistGate(audit);
-    await checklistGate.seed();
+    const mutationPlanGate = new MutationPlanGate();
+    const reasoningGuard = new OutcomeReasoningGuard();
+    const skillGate = new SkillGate();
     const customTools = [
-      createLoadSkillTool(skillRegistry, audit),
+      createLoadSkillTool(skillRegistry, audit, skillGate),
       ...createBitgnTrialTools({
         proxy,
         audit,
         harnessUrl: trial.harness_url,
         outcomeGate,
-        checklistGate,
+        mutationPlanGate,
+        reasoningGuard,
+        skillGate,
         mutationBlockReason: () =>
           mutationBlock.finalAnswerRecovery ? FINAL_ANSWER_RECOVERY_MUTATION_BLOCK_REASON : undefined,
       }),
-      createChecklistTool(audit, checklistGate),
       createTodoTool(audit),
     ];
     const toolNames = customTools.map((tool) => tool.name);
@@ -183,14 +203,14 @@ export async function runTrialSession(options: {
     session = (
       await createAgentSession({
         cwd: workspace.path,
-        agentDir: profileRoot(profileId),
+        agentDir,
         model,
         thinkingLevel: config.thinkingLevel as never,
         authStorage,
         modelRegistry,
         resourceLoader,
         settingsManager,
-        sessionManager: SessionManager.create(workspace.path, profileSessionsDir(profileId)),
+        sessionManager: SessionManager.create(workspace.path, sessionsDir),
         customTools,
         tools: toolNames,
         sessionStartEvent: { type: "session_start", reason: "startup" },
@@ -212,6 +232,10 @@ export async function runTrialSession(options: {
     await audit.saveArtifact(`system_prompt_${trial.task_id}.json`, { system_prompt: session.systemPrompt });
 
     const unsubscribe = session.subscribe((event) => {
+      const blocker = reasoningGuard.observeSessionEvent(event);
+      if (blocker) {
+        pendingAuditEvents.push(audit.event({ type: "outcome_reasoning_blocker", ...blocker }));
+      }
       if (event.type === "message_end") {
         providerError = providerErrorFromMessage(event.message) ?? providerError;
       }
@@ -241,7 +265,7 @@ export async function runTrialSession(options: {
       await settleAuditEvents(pendingAuditEvents);
     }
 
-    const validation = await validateAuditLog(audit.jsonlPath, { includeSkillAudit: true });
+    const validation = await validateAuditLog(audit.jsonlPath);
     await audit.event({ type: "audit_validation", validation });
     return {
       trialId: trial.trial_id,
@@ -258,7 +282,7 @@ export async function runTrialSession(options: {
   } catch (error) {
     await audit.event({ type: "trial_error", error: summarizeError(error) });
     answered = answered || (await auditLogHasSuccessfulAnswer(audit.jsonlPath).catch(() => false));
-    const validation = await validateAuditLog(audit.jsonlPath, { includeSkillAudit: true }).catch(() => ({ ok: false, findings: [] }));
+    const validation = await validateAuditLog(audit.jsonlPath).catch(() => ({ ok: false, findings: [] }));
     return {
       trialId: trial.trial_id,
       taskId: trial.task_id,
@@ -301,10 +325,11 @@ export async function shouldRunFinalAnswerRecovery(input: {
   if (input.answered) {
     return false;
   }
-  if (input.providerError && input.hasSideEffect === false) {
+  const hasSideEffect = input.hasSideEffect ?? (await auditLogHasSuccessfulSideEffect(input.auditPath));
+  if (input.providerError && !hasSideEffect) {
     return false;
   }
-  return input.hasSideEffect ?? auditLogHasSuccessfulSideEffect(input.auditPath);
+  return true;
 }
 
 export async function runPromptWithFinalAnswerRecovery(options: {
@@ -313,7 +338,7 @@ export async function runPromptWithFinalAnswerRecovery(options: {
   initialTimeoutMs: number;
   initialStallTimeoutMs: number;
   audit: AuditLogger;
-  mutationBlock: FinalAnswerRecoveryMutationBlock;
+  mutationBlock?: FinalAnswerRecoveryMutationBlock | undefined;
   pendingAuditEvents: Promise<void>[];
   getAnswered: () => boolean;
   setAnswered: (answered: boolean) => void;
@@ -356,13 +381,15 @@ export async function runPromptWithFinalAnswerRecovery(options: {
     }));
 
   if (shouldRecover) {
-    options.mutationBlock.finalAnswerRecovery = true;
     await options.audit.event({
       type: "final_answer_recovery_start",
-      reason: initialPromptError ? "missing_answer_after_side_effect_watchdog" : "missing_answer_after_side_effect",
+      reason: initialPromptError ? "missing_answer_after_watchdog" : "missing_answer",
       timeout_ms: FINAL_ANSWER_RECOVERY_TIMEOUT_MS,
       stall_timeout_ms: FINAL_ANSWER_RECOVERY_STALL_TIMEOUT_MS,
     });
+    if (options.mutationBlock) {
+      options.mutationBlock.finalAnswerRecovery = true;
+    }
     try {
       await promptRunner(
         options.session,
@@ -377,12 +404,14 @@ export async function runPromptWithFinalAnswerRecovery(options: {
       try {
         await refreshAnsweredFromAudit(options);
       } finally {
-        options.mutationBlock.finalAnswerRecovery = false;
         await settleAuditEvents(options.pendingAuditEvents);
         await options.audit.event({
           type: "final_answer_recovery_end",
           answered: options.getAnswered(),
         });
+        if (options.mutationBlock) {
+          options.mutationBlock.finalAnswerRecovery = false;
+        }
       }
     }
   }

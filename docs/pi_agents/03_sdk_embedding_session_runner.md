@@ -10,11 +10,11 @@ Raw upstream: [sdk.md](upstream/sdk.md), [extensions.md](upstream/extensions.md)
 
 | Объект | Роль в BitGN-PI |
 |--------|------------------|
-| `AuthStorage` | Читает OAuth/API-key credentials из profile-specific `auth.json`. |
+| `AuthStorage` | Читает provider credentials: `OPENCODE_API_KEY` для `.pi/opencode` или OAuth/API-key credentials для legacy Codex profiles. |
 | `ModelRegistry` | Находит built-in/custom models и проверяет доступность через auth storage. |
-| `SettingsManager` | Подмешивает profile/project settings. |
+| `SettingsManager` | Подмешивает runtime/profile/project settings. |
 | `DefaultResourceLoader` | Находит AGENTS, skills, extensions, prompt templates, themes. В trial runner сильно ограничен. |
-| `SessionManager` | Хранит session entries под конкретным profile. |
+| `SessionManager` | Хранит session entries под active runtime/profile. |
 | `createAgentSession` | Создает `AgentSession` с моделью, tools, context и event stream. |
 | `AgentSession` | Принимает prompt, стримит events, управляет abort/dispose. |
 
@@ -25,16 +25,19 @@ Raw upstream: [sdk.md](upstream/sdk.md), [extensions.md](upstream/extensions.md)
 Главные параметры `createAgentSession()`:
 
 ```typescript
+const agentDir = agentDirFor(profileId);
+const sessionsDir = sessionsDirFor(profileId);
+
 await createAgentSession({
   cwd: workspace.path,
-  agentDir: profileRoot(profileId),
+  agentDir,
   model,
   thinkingLevel: config.thinkingLevel as never,
   authStorage,
   modelRegistry,
   resourceLoader,
   settingsManager,
-  sessionManager: SessionManager.create(workspace.path, profileSessionsDir(profileId)),
+  sessionManager: SessionManager.create(workspace.path, sessionsDir),
   customTools,
   tools: toolNames,
   sessionStartEvent: { type: "session_start", reason: "startup" },
