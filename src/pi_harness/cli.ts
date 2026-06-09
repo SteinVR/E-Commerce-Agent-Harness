@@ -657,7 +657,7 @@ function statusFromObservation(input: { answered: boolean; auditOk?: boolean | u
     return "audit_failed";
   }
   if (input.score === undefined) {
-    return "unknown";
+    return input.auditOk === true && !input.reason ? "ok" : "unknown";
   }
   return input.score > 0 ? "ok" : "task_failed";
 }
