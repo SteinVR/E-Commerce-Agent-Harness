@@ -15,14 +15,7 @@ Tasks are organized in **waves**. Waves execute sequentially; tasks within a wav
 
 ## 1. Active Plan (Ordered)
 
-### Wave 4: Dev Score Acceptance Loop
-
-- [ ] [W4A] Run full `bitgn/pac1-dev` session baseline. Do extensive post-mortem analysis if the baseline score is below `40/43`.
-
-**Wave DoD:**
-- [ ] Best recorded dev score is above `40/43`.
-- [ ] Remaining failures are documented with likely cause and next action.
-- [ ] Baseline logs are preserved for comparison.
+- Empty
 
 ## 2. Backlog
 

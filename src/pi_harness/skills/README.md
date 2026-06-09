@@ -4,16 +4,22 @@ Harness-owned solver skill bodies live here. They are not copied into trial work
 
 ## Script Graph
 ```text
-self-review-gate/SKILL.md
-outcome-decision-checklist/SKILL.md
-strict-checklist/SKILL.md
 codeact-task-solver/SKILL.md
+harness-constraint/outcome-decision-checklist/SKILL.md
+harness-constraint/self-review-gate/SKILL.md
+harness-hard-policy/outcome-decision-checklist/SKILL.md
+harness-hard-policy/self-review-gate/SKILL.md
+code-act-v1/outcome-decision-checklist/SKILL.md
+code-act-v1/self-review-gate/SKILL.md
 ```
 
 ## Files
-- `self-review-gate/SKILL.md` -- final self-review guidance that uses `todo` for an explicit six-step review before `answer`, including accepted `mutation_plan` checks when side effects exist.
-- `outcome-decision-checklist/SKILL.md` -- outcome-selection guidance for choosing and recording `outcome` before mutation planning or final answer.
-- `strict-checklist/SKILL.md` -- strict-mode guidance for completing the ordered `checklist` tool checkpoints.
-- `codeact-task-solver/SKILL.md` -- CodeAct-preview guidance for proposal validation and `commit_solution`.
+- `codeact-task-solver/SKILL.md` -- shared CodeAct proposal workflow skill used by `codeact-preview`.
+- `harness-constraint/outcome-decision-checklist/SKILL.md` -- standard-mode outcome selection guidance.
+- `harness-constraint/self-review-gate/SKILL.md` -- standard-mode self-review guidance.
+- `harness-hard-policy/outcome-decision-checklist/SKILL.md` -- strict-mode outcome selection guidance with checklist-driven PASS/FAIL steps.
+- `harness-hard-policy/self-review-gate/SKILL.md` -- strict-mode self-review guidance with checklist-driven PASS/FAIL steps.
+- `code-act-v1/outcome-decision-checklist/SKILL.md` -- codeact-preview outcome selection guidance before proposal/commit.
+- `code-act-v1/self-review-gate/SKILL.md` -- codeact-preview self-review guidance before commit.
 
-The active skill manifest is mode-specific. `standard` exposes only outcome/self-review skills, `strict` adds `strict-checklist`, and `codeact-preview` adds `codeact-task-solver` while using the CodeAct tool plane.
+The active skill manifest is mode-specific. `standard` loads the `harness-constraint` bundle, `strict` loads the `harness-hard-policy` bundle, and `codeact-preview` loads the `code-act-v1` bundle plus the shared `codeact-task-solver` skill.

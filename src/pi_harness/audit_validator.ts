@@ -40,7 +40,7 @@ export async function validateAuditLog(path: string, options: AuditValidationOpt
   validateMutationOutcomeOrder(events, findings);
   validateSuccessfulAnswerOutcome(events, findings);
   if (options.harnessMode === "strict") {
-    validateSuccessfulAnswerSkillLoads(events, findings, ["strict-checklist"]);
+    validateSuccessfulAnswerSkillLoads(events, findings, ["outcome-decision-checklist", "self-review-gate"]);
     validateStrictChecklist(events, findings);
   }
   if (options.harnessMode === "codeact-preview") {

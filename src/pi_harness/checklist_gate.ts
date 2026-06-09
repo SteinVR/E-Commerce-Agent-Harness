@@ -32,12 +32,6 @@ export type ChecklistSnapshot = {
 
 const DEFAULT_CHECKLIST: Omit<ChecklistItem, "completed">[] = [
   {
-    id: "strict-checklist-skill",
-    label: "Strict Checklist Skill",
-    description: "strict-checklist loaded before advancing strict checkpoints.",
-    required: true,
-  },
-  {
     id: "startup-context",
     label: "Startup Context",
     description: "Canonical task context requested or context failure recorded.",

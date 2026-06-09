@@ -14,7 +14,10 @@ cli.ts
 ├── audit_log.ts
 ├── audit_validator.ts
 ├── prompt_builder.ts
-├── skill_registry.ts -> skills/*/SKILL.md
+├── harness_constraint_prompt.ts
+├── harness_hard_policy_prompt.ts
+├── code_act_v1_prompt.ts
+├── skill_registry.ts -> skills/codeact-task-solver/SKILL.md + skills/{harness-constraint,harness-hard-policy,code-act-v1}/*/SKILL.md
 ├── session_submission.ts
 ├── runtime_workspace.ts -> ../runtime_template/
 ├── profile_cli.ts -> profile_config.ts
@@ -76,9 +79,9 @@ With shared auth enabled, legacy `profiles:login` runs `codex login` against the
 
 Harness modes:
 
-- `standard` -- default native-tool flow with outcome, mutation_plan, final-answer recovery, and self-review gates.
-- `strict` -- standard flow plus the ordered `checklist` tool and `strict-checklist` skill.
-- `codeact-preview` -- read-only native task tools plus `run_solver` and `commit_solution`; commit replays through shared policy gates.
+- `standard` -- native-tool flow with the `harness-constraint` prompt/skill bundle.
+- `strict` -- native-tool flow with the `harness-hard-policy` prompt/skill bundle plus the ordered `checklist` tool.
+- `codeact-preview` -- read-only native task tools with the `code-act-v1` bundle plus shared `codeact-task-solver`; commit replays through shared policy gates.
 
 The active mode is recorded in audit logs, system prompt artifacts, and session reports as `harness_mode`.
 

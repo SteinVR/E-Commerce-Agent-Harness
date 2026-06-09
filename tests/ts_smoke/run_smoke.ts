@@ -54,6 +54,9 @@ async function main(): Promise<void> {
   assert.equal(parseHarnessMode("strict"), "strict");
   assert.equal(parseHarnessMode("codeact-preview"), "codeact-preview");
   assert.deepEqual(HARNESS_MODES, ["standard", "strict", "codeact-preview"]);
+  assert.equal(policyForHarnessMode("standard").sourceBundle, "harness-constraint");
+  assert.equal(policyForHarnessMode("strict").sourceBundle, "harness-hard-policy");
+  assert.equal(policyForHarnessMode("codeact-preview").sourceBundle, "code-act-v1");
   assert.equal(policyForHarnessMode("standard").enableChecklist, false);
   assert.equal(policyForHarnessMode("strict").enableChecklist, true);
   assert.equal(policyForHarnessMode("codeact-preview").enableCodeAct, true);
@@ -116,10 +119,9 @@ async function main(): Promise<void> {
     trialId: "trial-2",
     mode: "strict",
   });
-  assert.match(strictPrompt, /Harness mode: strict/);
   assert.match(strictPrompt, /\bchecklist\b/);
-  assert.match(strictPrompt, /First load `strict-checklist`/);
-  assert.match(strictPrompt, /complete the strict checklist in order/i);
+  assert.match(strictPrompt, /load outcome-decision-checklist skill/i);
+  assert.match(strictPrompt, /complete each required checklist substep with PASS/i);
   assert.doesNotMatch(strictPrompt, /run_solver/);
 
   const codeactPrompt = buildTrialPrompt({
@@ -129,10 +131,13 @@ async function main(): Promise<void> {
     trialId: "trial-3",
     mode: "codeact-preview",
   });
-  assert.match(codeactPrompt, /Harness mode: codeact-preview/);
+  assert.match(codeactPrompt, /Available task tools are read-only/);
+  assert.match(codeactPrompt, /Call context/);
   assert.match(codeactPrompt, /run_solver/);
   assert.match(codeactPrompt, /commit_solution/);
-  assert.match(codeactPrompt, /Do not call native mutation or answer tools in this mode/);
+  assert.match(codeactPrompt, /commit_solution is the only completion path/);
+  assert.doesNotMatch(codeactPrompt, /call `ctx`/);
+  assert.doesNotMatch(codeactPrompt, /Finish exactly once through `answer`/);
   assert.doesNotMatch(codeactPrompt, /checklist-required/i);
 
   const recoveryPrompt = buildFinalAnswerRecoveryPrompt();
@@ -144,11 +149,12 @@ async function main(): Promise<void> {
   assert.doesNotMatch(recoveryPrompt, /\bchecklist\b/i);
 
   const strictRecoveryPrompt = buildFinalAnswerRecoveryPrompt("strict");
-  assert.match(strictRecoveryPrompt, /strict checklist items/i);
-  assert.match(strictRecoveryPrompt, /Call answer exactly once/);
+  assert.match(strictRecoveryPrompt, /Use checklist to complete any missing final\/self-review checkpoints/i);
+  assert.match(strictRecoveryPrompt, /call answer exactly once/i);
   const codeactRecoveryPrompt = buildFinalAnswerRecoveryPrompt("codeact-preview");
-  assert.match(codeactRecoveryPrompt, /run_solver/);
-  assert.match(codeactRecoveryPrompt, /commit_solution/);
+  assert.match(codeactRecoveryPrompt, /FINAL ANSWER RECOVERY/);
+  assert.match(codeactRecoveryPrompt, /Call commit_solution exactly once/);
+  assert.doesNotMatch(codeactRecoveryPrompt, /Call answer exactly once/);
 
   const skills = await loadDefaultSkillRegistry();
   const strictSkills = await loadSkillRegistryForMode("strict");
@@ -168,21 +174,25 @@ async function main(): Promise<void> {
   assert.deepEqual(skills.manifest().map((skill) => skill.name), ["outcome-decision-checklist", "self-review-gate"]);
 
   const strictSystemPrompt = buildNativeSystemPrompt(strictSkills.manifest(), "strict");
-  assert.match(strictSystemPrompt, /Strict Mode Checkpoints/);
   assert.match(strictSystemPrompt, /Use `checklist` for required checkpoints/);
-  assert.match(strictSystemPrompt, /strict-checklist-skill/);
+  assert.match(strictSystemPrompt, /Good `PASS` note/);
+  assert.match(strictSystemPrompt, /Correct `FAIL` in the outcome checklist/);
   assert.match(strictSystemPrompt, /checklist/);
-  assert.deepEqual(strictSkills.manifest().map((skill) => skill.name), [
-    "outcome-decision-checklist",
-    "self-review-gate",
-    "strict-checklist",
-  ]);
+  assert.deepEqual(strictSkills.manifest().map((skill) => skill.name), ["outcome-decision-checklist", "self-review-gate"]);
+  assert.deepEqual(
+    strictSkills.manifest().map((skill) => skill.version),
+    ["2", "2"],
+  );
 
   const codeactSystemPrompt = buildNativeSystemPrompt(codeactSkills.manifest(), "codeact-preview");
   assert.match(codeactSystemPrompt, /CodeAct Preview Task Workspace Solver/);
   assert.match(codeactSystemPrompt, /run_solver/);
   assert.match(codeactSystemPrompt, /commit_solution/);
-  assert.match(codeactSystemPrompt, /sandboxed dry-run plane/);
+  assert.match(codeactSystemPrompt, /commit_solution.*only completion path/i);
+  assert.match(codeactSystemPrompt, /Pass `run_solver` an object with a `proposal` field/);
+  assert.doesNotMatch(codeactSystemPrompt, /run_solver\.code/);
+  assert.doesNotMatch(codeactSystemPrompt, /await ws\./);
+  assert.doesNotMatch(codeactSystemPrompt, /Call `answer` exactly once/);
   assert.deepEqual(codeactSkills.manifest().map((skill) => skill.name), [
     "codeact-task-solver",
     "outcome-decision-checklist",
@@ -203,10 +213,10 @@ async function main(): Promise<void> {
   assert.match(selfReviewSkill.body, /6\. Re-evaluate Final Answer/);
   assert.doesNotMatch(selfReviewSkill.body, /\bchecklist\b/i);
 
-  const strictChecklistSkill = strictSkills.load("strict-checklist");
-  assert.match(strictChecklistSkill.body, /Strict mode uses a harness-owned `checklist` tool/);
-  assert.match(strictChecklistSkill.body, /pre-answer-validation/);
-  assert.doesNotMatch(strictChecklistSkill.body, /run_solver/);
+  const strictOutcomeSkill = strictSkills.load("outcome-decision-checklist");
+  assert.match(strictOutcomeSkill.body, /verdict="PASS"\|"FAIL"/);
+  assert.match(strictOutcomeSkill.body, /Stop at the first decisive `FAIL`/);
+  assert.doesNotMatch(strictOutcomeSkill.body, /run_solver/);
 
   const codeactSkill = codeactSkills.load("codeact-task-solver");
   assert.match(codeactSkill.body, /CodeAct preview separates solving from committing/);
@@ -277,7 +287,6 @@ async function main(): Promise<void> {
 
   const strictAudit = new AuditLogger(join(root, "runtime"), "smoke_strict_mode");
   await strictAudit.init();
-  await strictAudit.event({ type: "skill_load", name: "strict-checklist", source: "smoke", version: "1" });
   const strictChecklistGate = new ChecklistGate();
   const strictOutcomeGate = new OutcomeGate();
   const strictMutationPlanGate = new MutationPlanGate();
@@ -308,8 +317,10 @@ async function main(): Promise<void> {
     execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
   }>;
   const strictTool = new Map(strictTools.map((tool) => [tool.name, tool]));
+  await strictAudit.event({ type: "skill_load", name: OUTCOME_DECISION_SKILL, source: "smoke", version: "2" });
   strictSkillGate.recordSkillLoad(OUTCOME_DECISION_SKILL);
   await strictTool.get("outcome")!.execute("strict-outcome", { outcome: "OUTCOME_OK", reason: "strict smoke is actionable" });
+  await strictAudit.event({ type: "skill_load", name: SELF_REVIEW_SKILL, source: "smoke", version: "2" });
   strictSkillGate.recordSkillLoad(SELF_REVIEW_SKILL);
   await assert.rejects(
     () =>

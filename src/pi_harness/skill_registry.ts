@@ -46,6 +46,10 @@ export class SkillRegistry {
     }));
   }
 
+  items(): HarnessSkill[] {
+    return [...this.skillsByName.values()];
+  }
+
   get(name: string): HarnessSkill | undefined {
     return this.skillsByName.get(name);
   }
@@ -64,7 +68,15 @@ export async function loadDefaultSkillRegistry(mode: HarnessMode = DEFAULT_HARNE
 }
 
 export async function loadSkillRegistryForMode(mode: HarnessMode): Promise<SkillRegistry> {
-  return loadSkillRegistry(join(projectRoot(), "src", "pi_harness", "skills"), policyForHarnessMode(mode).skillNames);
+  const policy = policyForHarnessMode(mode);
+  const base = join(projectRoot(), "src", "pi_harness", "skills", policy.sourceBundle);
+  const registry = await loadSkillRegistry(base, policy.skillNames);
+  if (mode !== "codeact-preview") {
+    return registry;
+  }
+
+  const sharedCodeActRegistry = await loadSkillRegistry(join(projectRoot(), "src", "pi_harness", "skills"), ["codeact-task-solver"]);
+  return new SkillRegistry([...sharedCodeActRegistry.items(), ...registry.items()]);
 }
 
 export async function loadSkillRegistry(root: string, allowedNames?: readonly string[] | undefined): Promise<SkillRegistry> {
@@ -73,6 +85,9 @@ export async function loadSkillRegistry(root: string, allowedNames?: readonly st
   const allowed = allowedNames ? new Set(allowedNames) : undefined;
   for (const entry of entries) {
     if (!entry.isDirectory()) {
+      continue;
+    }
+    if (allowed && !allowed.has(entry.name)) {
       continue;
     }
     const skill = await loadSkillFile(join(root, entry.name, "SKILL.md"));

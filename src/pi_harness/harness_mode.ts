@@ -4,10 +4,11 @@ export type HarnessMode = (typeof HARNESS_MODES)[number];
 
 export const DEFAULT_HARNESS_MODE: HarnessMode = "standard";
 
+export type HarnessSourceBundle = "harness-constraint" | "harness-hard-policy" | "code-act-v1";
+
 export type HarnessModePolicy = {
   mode: HarnessMode;
-  systemPromptKind: HarnessMode;
-  trialPromptKind: HarnessMode;
+  sourceBundle: HarnessSourceBundle;
   skillNames: string[];
   enableChecklist: boolean;
   enableCodeAct: boolean;
@@ -17,8 +18,7 @@ export type HarnessModePolicy = {
 const POLICIES: Record<HarnessMode, HarnessModePolicy> = {
   standard: {
     mode: "standard",
-    systemPromptKind: "standard",
-    trialPromptKind: "standard",
+    sourceBundle: "harness-constraint",
     skillNames: ["outcome-decision-checklist", "self-review-gate"],
     enableChecklist: false,
     enableCodeAct: false,
@@ -26,18 +26,16 @@ const POLICIES: Record<HarnessMode, HarnessModePolicy> = {
   },
   strict: {
     mode: "strict",
-    systemPromptKind: "strict",
-    trialPromptKind: "strict",
-    skillNames: ["outcome-decision-checklist", "strict-checklist", "self-review-gate"],
+    sourceBundle: "harness-hard-policy",
+    skillNames: ["outcome-decision-checklist", "self-review-gate"],
     enableChecklist: true,
     enableCodeAct: false,
     nativeToolPlane: "full",
   },
   "codeact-preview": {
     mode: "codeact-preview",
-    systemPromptKind: "codeact-preview",
-    trialPromptKind: "codeact-preview",
-    skillNames: ["codeact-task-solver", "outcome-decision-checklist", "self-review-gate"],
+    sourceBundle: "code-act-v1",
+    skillNames: ["outcome-decision-checklist", "self-review-gate"],
     enableChecklist: false,
     enableCodeAct: true,
     nativeToolPlane: "readonly",
