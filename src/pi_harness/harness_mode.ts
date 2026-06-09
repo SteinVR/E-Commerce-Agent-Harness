@@ -12,7 +12,7 @@ export type HarnessModePolicy = {
   skillNames: string[];
   enableChecklist: boolean;
   enableCodeAct: boolean;
-  nativeToolPlane: "full" | "readonly";
+  nativeToolPlane: "full" | "inspect-command";
 };
 
 const POLICIES: Record<HarnessMode, HarnessModePolicy> = {
@@ -38,7 +38,7 @@ const POLICIES: Record<HarnessMode, HarnessModePolicy> = {
     skillNames: ["outcome-decision-checklist", "self-review-gate"],
     enableChecklist: false,
     enableCodeAct: true,
-    nativeToolPlane: "readonly",
+    nativeToolPlane: "inspect-command",
   },
 };
 

@@ -32,9 +32,9 @@ export type ChecklistSnapshot = {
 
 const DEFAULT_CHECKLIST: Omit<ChecklistItem, "completed">[] = [
   {
-    id: "startup-context",
-    label: "Startup Context",
-    description: "Canonical task context requested or context failure recorded.",
+    id: "startup-ecom-inspection",
+    label: "Startup ECOM Inspection",
+    description: "Initial ECOM tree/stat/read inspection completed or failure recorded.",
     required: true,
   },
   {

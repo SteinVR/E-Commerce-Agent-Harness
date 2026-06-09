@@ -15,7 +15,7 @@ This skill decides whether the task may proceed as `OUTCOME_OK`, or must stop wi
 Use it before:
 
 - selecting the final `answer.outcome`;
-- any `write`, `delete`, `mkdir`, or `move`.
+- any `write` or `delete`.
 
 This is agent-side verification guidance for the hard `outcome` tool. Record the decision with `outcome` before any task mutation. `OUTCOME_OK` decides that mutation may be appropriate, but mutations still require an accepted `mutation_plan` with exact tool/path operations. The final `answer.outcome` must match the latest accepted outcome decision unless `answer` is recording an implicit answer-only non-mutation outcome.
 

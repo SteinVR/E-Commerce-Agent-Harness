@@ -1,10 +1,10 @@
 # BitGN-PI
 
-BitGN-PI - это проектный harness для решения задач BitGN PAC через Pi Coding Agent.
+BitGN-PI - это проектный harness для решения задач BitGN ECOM через Pi Coding Agent.
 
 Коротко: CLI запускает BitGN trial, создает отдельную рабочую директорию для задачи, стартует Pi agent session с ограниченным набором native tools, агент решает задачу через эти tools, затем harness проверяет audit, безопасно закрывает trial через `endTrial` и пишет отчет. Если попытка небезопасна, trial остается открытым, а состояние сохраняется для разбора.
 
-Главная цель проекта - получить сильный dev-loop и высокий score на `bitgn/pac1-dev`.
+Главная цель проекта - получить сильный dev-loop и высокий score на `bitgn/ecom1-dev`.
 
 ## Что Здесь Важно
 
@@ -13,7 +13,7 @@ BitGN-PI - это проектный harness для решения задач Bi
 - Legacy fallback: `PI_PROVIDER=openai-codex` продолжает использовать ChatGPT/Codex OAuth profiles.
 - Основной model target: `deepseek-v4-pro`, thinking `xhigh`.
 - BitGN transport: скрытый Python proxy, который говорит с BitGN API.
-- Task data доступна агенту только через native task workspace tools: `read`, `write`, `search`, `answer` и т.п.
+- Task data доступна агенту только через native ECOM tools: `tree`, `list`, `read`, `search`, `find`, `stat`, `exec`, `write`, `delete`, `answer` и т.п.
 - Локальный shell/file access не используется как путь к task data.
 - Каждый trial живет в отдельном workspace, собранном из `src/runtime_template/`.
 - Успешное завершение trial возможно только через native `answer` tool и чистый audit.
@@ -27,7 +27,7 @@ BitGN-PI - это проектный harness для решения задач Bi
 - Python environment через `uv`.
 - `OPENCODE_API_KEY` в окружении для default `opencode-go` provider.
 - Pi OAuth profiles нужны только для legacy `PI_PROVIDER=openai-codex`.
-- `BITGN_API_KEY` для полного `session` mode. Для `benchmark` и playground-потоков он обычно не нужен.
+- `BITGN_API_KEY` для `session` и `session-smoke` mode. Для `benchmark` он обычно не нужен.
 
 Установка:
 
@@ -51,16 +51,16 @@ PI_PROVIDER=openai-codex npm run profiles:login -- pi-3
 npm run benchmark
 ```
 
-Запустить один playground task:
+Запустить один smoke task:
 
 ```bash
-npm run playground -- --task-id t01
+npm run session-smoke -- --task-id t01 --parallel 1
 ```
 
-Запустить playground suite:
+Запустить небольшой smoke набор:
 
 ```bash
-npm run playground-suite -- --run-name dev-smoke --parallel 2 t01 t02
+npm run session-smoke -- --run-name dev-smoke --parallel 2 --task-id t01
 ```
 
 Запустить полный BitGN run:
@@ -127,11 +127,11 @@ sequenceDiagram
   R->>R: copy src/runtime_template to fresh workspace
   R->>P: create Pi session with custom tools only
   R->>A: trial_start, prompt, resources, active tools
-  P->>T: context/tree/read/search/find
-  T->>B: PCM runtime operation through Python proxy
+  P->>T: tree/list/read/search/find/stat/exec
+  T->>B: ECOM runtime operation through Python proxy
   B-->>T: task data result
   P->>T: checklist + outcome when decision is ready
-  P->>T: write/delete/mkdir/move only if OUTCOME_OK permits mutation
+  P->>T: write/delete only if OUTCOME_OK permits mutation
   P->>T: answer(message, outcome, refs)
   T->>A: final_answer_validation + tool_result
   R->>V: validate audit log
@@ -165,15 +165,14 @@ flowchart TD
 | Command | Что делает |
 |---------|------------|
 | `npm run benchmark` | Показывает benchmark metadata и список tasks. |
-| `npm run playground -- --task-id t01` | Запускает один playground trial для smoke/debug. `--profile` доступен только при `PI_PROVIDER=openai-codex`. |
-| `npm run playground-suite -- --run-name NAME [tasks...]` | Запускает набор playground tasks через scheduler. Можно передать task ids. |
+| `npm run session-smoke -- --task-id t01` | Запускает один официальный trial без submit для smoke/debug. |
 | `npm run session -- --run-name NAME` | Создает официальный BitGN run, проходит все trials и пытается submit. Требует `BITGN_API_KEY`. |
 | `npm run submit -- --run-id RUN_ID` | Отдельно вызывает submit для существующего run. |
 | `npm run probe-session` | Dry-run probe для profile/session wiring; live probe специально не подменяет real trial. |
 | `npm run profile-health` | Читает свежие audits/reports и показывает состояние active runtime (`opencode`) или Codex profiles. |
 | `npm run profiles:*` | Для default opencode проверяет provider runtime; для `PI_PROVIDER=openai-codex` управляет legacy Codex profiles. |
 
-`playground-suite` и `session` по умолчанию используют `--parallel 5`. Для default `opencode-go` все sessions идут через один shared runtime id `opencode`; `pi-*` profiles не используются.
+`session-smoke` и `session` по умолчанию используют `--parallel 5`. Для default `opencode-go` все sessions идут через один shared runtime id `opencode`; `pi-*` profiles не используются.
 
 При `PI_PROVIDER=openai-codex` активный profile order остается `pi-3`, `pi-2`, `pi-1`. Первый профиль - primary. Остальные - standby для failover при auth/quota/stall/runtime failures.
 
@@ -181,11 +180,11 @@ flowchart TD
 
 ### CLI и Конфигурация
 
-`src/pi_harness/cli.ts` - главный user-facing вход. Он парсит команды, стартует Python proxy, вызывает benchmark/playground/session flows, пишет reports и блокирует submit, если run неполный.
+`src/pi_harness/cli.ts` - главный user-facing вход. Он парсит команды, стартует Python proxy, вызывает benchmark/session-smoke/session flows, пишет reports и блокирует submit, если run неполный.
 
 `src/pi_harness/config.ts` читает env и задает defaults:
 
-- benchmark: `bitgn/pac1-dev`;
+- benchmark: `bitgn/ecom1-dev`;
 - BitGN host: `https://api.bitgn.com`;
 - provider: `opencode-go`;
 - model: `deepseek-v4-pro`;
@@ -211,7 +210,7 @@ Recoverable failure classes:
 - `stall`;
 - `runtime`.
 
-`src/pi_harness/profile_rotation.ts` классифицирует ошибки и хранит round-robin/failover логику. Для playground single-task flow есть отдельный простой retry loop, для suite/session - общий scheduler с attempt attribution.
+`src/pi_harness/profile_rotation.ts` классифицирует ошибки и хранит round-robin/failover логику. Для session-smoke/session используется общий scheduler с attempt attribution.
 
 ### Session Runner
 
@@ -251,17 +250,17 @@ Watchdog защищает от зависших sessions. Таймауты в co
 
 | Tool | Назначение |
 |------|------------|
-| `context` | Каноническое task runtime время. |
-| `tree` | Дерево task workspace. |
-| `list` | Список файлов в директории. |
-| `read` | Чтение task file. |
-| `search` | Поиск по task workspace. |
-| `find` | Поиск файлов/директорий по имени/типу. |
-| `write` | Запись task file. |
-| `delete` | Удаление task path. |
-| `mkdir` | Создание директории. |
-| `move` | Move/rename task path. |
+| `tree` | Дерево ECOM runtime paths. |
+| `list` | Список entries в ECOM path. |
+| `read` | Чтение ECOM resource с `content_type`, `sha256`, `truncated`; image content может идти как image block. |
+| `search` | Поиск по ECOM text resources. |
+| `find` | Поиск paths по имени и `kind`. |
+| `stat` | Metadata exact path: `kind`, `content_type`, `writable`. |
+| `exec` | Вызов разрешенной ECOM runtime command по `path`, `args`, `stdin`; остается вне mutation/audit gates. |
+| `write` | Запись ECOM resource с `if_match_sha256`. |
+| `delete` | Удаление exact ECOM path. |
 | `outcome` | Фиксация outcome decision перед мутациями. |
+| `mutation_plan` | Exact план `write/delete` side effects перед mutation. |
 | `answer` | Финальная отправка ответа, outcome и refs. |
 
 Эти tools проксируют task operations в BitGN runtime через `bitgn_proxy_client.ts` и Python proxy. Для агента это выглядит как native workspace, а не remote API.
@@ -284,7 +283,7 @@ Watchdog защищает от зависших sessions. Таймауты в co
 - `OUTCOME_NONE_UNSUPPORTED`;
 - `OUTCOME_ERR_INTERNAL`.
 
-Мутации `write/delete/mkdir/move` разрешены только после outcome decision `OUTCOME_OK`. Если outcome уже выбран как non-OK, мутации блокируются.
+Мутации `write/delete` разрешены только после outcome decision `OUTCOME_OK` и accepted `mutation_plan`. Если outcome уже выбран как non-OK, мутации блокируются.
 
 `src/pi_harness/checklist_gate.ts` хранит ordered checklist state и проверяет procedural evidence:
 
@@ -367,10 +366,9 @@ TypeScript общается с proxy через JSON lines protocol:
 - `get_benchmark`;
 - `start_run`;
 - `start_trial`;
-- `start_playground`;
 - `end_trial`;
 - `submit_run`;
-- PCM runtime operations для task tools.
+- ECOM runtime operations для task tools.
 
 `src/pi_harness/bitgn_proxy_client.ts` - TypeScript клиент этого protocol. Agent сам proxy не видит.
 
@@ -389,7 +387,7 @@ memory_bank/             # Project SSOT: architecture, state, specs, task journa
 tests/                   # TS smoke и Python proxy protocol tests
 logs/runtime/            # Per-attempt audit logs and artifacts
 logs/runs/               # Run-centric reports, task summaries, slim traces, artifact links
-logs/sessions/           # Legacy flat session/playground-suite reports
+logs/sessions/           # Legacy flat session/session-smoke reports
 workspaces/              # Временные per-trial workspaces
 .pi/opencode/            # Default opencode runtime, sessions, ignored auth.json
 .pi/profiles/            # Legacy Codex OAuth profiles, settings, sessions, ignored auth.json
@@ -421,7 +419,7 @@ workspaces/              # Временные per-trial workspaces
 - `logs/runtime/<label>/pi_session_state_<task>.json` - сохраненное состояние Pi session.
 - `logs/runtime/<label>/workspace_snapshot_<task>.json` - snapshot workspace до run.
 - `logs/runtime/<label>/workspace_after_<task>.json` - snapshot workspace после run.
-- `logs/sessions/*.json` и `logs/sessions/*.tsv` - legacy flat reports по `playground-suite` и `session`.
+- `logs/sessions/*.json` и `logs/sessions/*.tsv` - legacy flat reports по `session-smoke` и `session`.
 - `.pi/opencode/sessions/` - default opencode Pi native session files.
 - `.pi/profiles/<profile>/sessions/` - legacy Codex Pi native session files.
 
@@ -505,7 +503,7 @@ Harness оставляет trial открытым, когда закрытие �
 
 **Outcome decision** - выбранный результат задачи (`OUTCOME_OK`, denial, clarification, unsupported, internal error). Первый accepted outcome фиксирует gate state.
 
-**Mutation gate** - runtime check перед `write/delete/mkdir/move`. Мутации разрешены только после `OUTCOME_OK`.
+**Mutation gate** - runtime check перед `write/delete`. Мутации разрешены только после `OUTCOME_OK` и accepted `mutation_plan`.
 
 **Checklist gate** - обязательный ordered checkpoint layer для evidence перед outcome и answer.
 

@@ -17,7 +17,7 @@ export type AuditValidationOptions = {
   harnessMode?: HarnessMode | undefined;
 };
 
-const SIDE_EFFECT_TOOLS = new Set(["write", "delete", "mkdir", "move"]);
+const SIDE_EFFECT_TOOLS = new Set(["write", "delete"]);
 const ANSWER_OUTCOMES = new Set([
   "OUTCOME_OK",
   "OUTCOME_DENIED_SECURITY",

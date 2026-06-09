@@ -34,7 +34,7 @@ Submit a JSON object with:
 - `changes`: exact side effects for `OUTCOME_OK`, or an empty array for read-only/non-OK.
 - `self_review`: `{ "completed": true, "evidence": "..." }`.
 
-For each write change include `content`. For move include `from` and `to`. For write/delete/mkdir include `path`. Every change must also include `purpose`, `authority`, `scope`, `required_by`, and non-empty `evidence_refs`.
+For each write change include `path`, `content`, and `if_match_sha256`. For each delete change include `path`. Every change must also include `purpose`, `authority`, `scope`, `required_by`, `expected_state_change`, and non-empty `evidence_refs`.
 
 ## Commit
 

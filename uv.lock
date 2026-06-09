@@ -4,14 +4,14 @@ requires-python = ">=3.12"
 
 [[package]]
 name = "bitgn-api-connectrpc-python"
-version = "0.9.0.1.20260405144405+6b39e6872349"
+version = "0.9.0.1.20260515140309+1f9ca1046f73"
 source = { registry = "https://buf.build/gen/python" }
 dependencies = [
     { name = "bitgn-api-protocolbuffers-python" },
     { name = "connectrpc" },
 ]
 wheels = [
-    { url = "https://buf.build/gen/python/bitgn-api-connectrpc-python/bitgn_api_connectrpc_python-0.9.0.1.20260405144405+6b39e6872349-py3-none-any.whl", upload-time = "2026-04-05T14:44:05Z" },
+    { url = "https://buf.build/gen/python/bitgn-api-connectrpc-python/bitgn_api_connectrpc_python-0.9.0.1.20260515140309+1f9ca1046f73-py3-none-any.whl", upload-time = "2026-05-15T14:03:09Z" },
 ]
 
 [[package]]
@@ -28,14 +28,14 @@ wheels = [
 
 [[package]]
 name = "bitgn-api-protocolbuffers-python"
-version = "34.1.0.1.20260405144405+6b39e6872349"
+version = "34.1.0.1.20260515140309+1f9ca1046f73"
 source = { registry = "https://buf.build/gen/python" }
 dependencies = [
     { name = "bitgn-api-protocolbuffers-pyi" },
     { name = "protobuf" },
 ]
 wheels = [
-    { url = "https://buf.build/gen/python/bitgn-api-protocolbuffers-python/bitgn_api_protocolbuffers_python-34.1.0.1.20260405144405+6b39e6872349-py3-none-any.whl", upload-time = "2026-04-05T14:44:05Z" },
+    { url = "https://buf.build/gen/python/bitgn-api-protocolbuffers-python/bitgn_api_protocolbuffers_python-34.1.0.1.20260515140309+1f9ca1046f73-py3-none-any.whl", upload-time = "2026-05-15T14:03:09Z" },
 ]
 
 [[package]]
@@ -49,8 +49,8 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "bitgn-api-connectrpc-python", specifier = "==0.9.0.1.20260405144405+6b39e6872349" },
-    { name = "bitgn-api-protocolbuffers-python", specifier = "==34.1.0.1.20260405144405+6b39e6872349" },
+    { name = "bitgn-api-connectrpc-python", specifier = "==0.9.0.1.20260515140309+1f9ca1046f73" },
+    { name = "bitgn-api-protocolbuffers-python", specifier = "==34.1.0.1.20260515140309+1f9ca1046f73" },
 ]
 
 [[package]]

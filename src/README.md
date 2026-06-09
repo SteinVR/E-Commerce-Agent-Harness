@@ -18,7 +18,7 @@ pi_harness/cli.ts
 ```
 
 ## Scripts
-- `bitgn_proxy/` -- hidden Python JSONL proxy for HarnessService and PCM runtime RPCs.
+- `bitgn_proxy/` -- hidden Python JSONL proxy for HarnessService and ECOM runtime RPCs.
 - `pi_harness/` -- TypeScript CLI, session scheduler, trial lifecycle guards, profile management, Pi session runner, audit validation, and orchestration.
 - `pi_extensions/` -- native Pi custom tools for BitGN trial operations, harness skill loading, and internal todo state.
 - `runtime_template/` -- per-trial workspace baseline; local AGENTS.md is an empty placeholder and skills are harness-owned.

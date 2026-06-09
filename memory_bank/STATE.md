@@ -8,8 +8,8 @@
 
 | Attribute | Value |
 |-----------|-------|
-| Active Task IDs | Wave 4A next |
-| Next Checkpoint | Run full `bitgn/pac1-dev` baseline with `BITGN_API_KEY` and `OPENCODE_API_KEY` loaded from `.env` |
+| Active Task IDs | ECOM runtime migration |
+| Next Checkpoint | Run focused ECOM smoke/typecheck, then run full `bitgn/ecom1-dev` baseline with `BITGN_API_KEY` and `OPENCODE_API_KEY` loaded from `.env` |
 | Blockers | None known |
 
 ---
@@ -31,6 +31,7 @@ None known.
 - Live mode verification on `2026-06-08` passed on `t01` for all three harness modes with `deepseek-v4-pro`.
 - The active harness prompt/skills split is centralized in the mode router; do not merge the three mode bundles back together.
 - Historical notes are archived in logs and completed specs/tasks; this file only keeps live state.
+- System is migrating to ECOM-only: runtime tool plane is `ecom_*`, default benchmark is `bitgn/ecom1-dev`, and PAC compatibility is intentionally not preserved.
 
 ---
 

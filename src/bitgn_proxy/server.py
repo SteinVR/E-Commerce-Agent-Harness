@@ -1,4 +1,4 @@
-"""Hidden JSONL proxy over BitGN HarnessService and PCM runtime RPCs."""
+"""Hidden JSONL proxy over BitGN HarnessService and ECOM runtime RPCs."""
 
 from __future__ import annotations
 
@@ -19,18 +19,18 @@ from bitgn.harness_pb2 import (
     StartTrialRequest,
     SubmitRunRequest,
 )
-from bitgn.vm.pcm_connect import PcmRuntimeClientSync
-from bitgn.vm.pcm_pb2 import (
+from bitgn.vm.ecom.ecom_connect import EcomRuntimeClientSync
+from bitgn.vm.ecom.ecom_pb2 import (
     AnswerRequest,
-    ContextRequest,
     DeleteRequest,
+    ExecRequest,
     FindRequest,
     ListRequest,
-    MkDirRequest,
-    MoveRequest,
+    NodeKind,
     Outcome,
     ReadRequest,
     SearchRequest,
+    StatRequest,
     TreeRequest,
     WriteRequest,
 )
@@ -69,14 +69,18 @@ OUTCOME_BY_NAME: dict[str, int] = {
     "OUTCOME_ERR_INTERNAL": Outcome.OUTCOME_ERR_INTERNAL,
 }
 
-FIND_TYPE_BY_NAME: dict[str, int] = {
-    "all": FindRequest.TYPE_ALL,
-    "file": FindRequest.TYPE_FILES,
-    "files": FindRequest.TYPE_FILES,
-    "f": FindRequest.TYPE_FILES,
-    "dir": FindRequest.TYPE_DIRS,
-    "dirs": FindRequest.TYPE_DIRS,
-    "d": FindRequest.TYPE_DIRS,
+NODE_KIND_BY_NAME: dict[str, int] = {
+    "all": NodeKind.NODE_KIND_UNSPECIFIED,
+    "any": NodeKind.NODE_KIND_UNSPECIFIED,
+    "unspecified": NodeKind.NODE_KIND_UNSPECIFIED,
+    "file": NodeKind.NODE_KIND_FILE,
+    "files": NodeKind.NODE_KIND_FILE,
+    "f": NodeKind.NODE_KIND_FILE,
+    "dir": NodeKind.NODE_KIND_DIR,
+    "dirs": NodeKind.NODE_KIND_DIR,
+    "directory": NodeKind.NODE_KIND_DIR,
+    "directories": NodeKind.NODE_KIND_DIR,
+    "d": NodeKind.NODE_KIND_DIR,
 }
 
 
@@ -97,7 +101,7 @@ class BitgnProxy:
     def __init__(self, host: str, timeout_ms: int) -> None:
         self._harness = HarnessServiceClientSync(host, timeout_ms=timeout_ms)
         self._timeout_ms = timeout_ms
-        self._pcm_clients: dict[str, PcmRuntimeClientSync] = {}
+        self._ecom_clients: dict[str, EcomRuntimeClientSync] = {}
 
     def handle(self, method: str, params: dict[str, Any]) -> Any:
         handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
@@ -109,17 +113,16 @@ class BitgnProxy:
             "start_trial": self.start_trial,
             "get_trial": self.get_trial,
             "end_trial": self.end_trial,
-            "pcm_context": self.pcm_context,
-            "pcm_tree": self.pcm_tree,
-            "pcm_list": self.pcm_list,
-            "pcm_read": self.pcm_read,
-            "pcm_search": self.pcm_search,
-            "pcm_find": self.pcm_find,
-            "pcm_write": self.pcm_write,
-            "pcm_delete": self.pcm_delete,
-            "pcm_mkdir": self.pcm_mkdir,
-            "pcm_move": self.pcm_move,
-            "pcm_answer": self.pcm_answer,
+            "ecom_tree": self.ecom_tree,
+            "ecom_list": self.ecom_list,
+            "ecom_read": self.ecom_read,
+            "ecom_search": self.ecom_search,
+            "ecom_find": self.ecom_find,
+            "ecom_stat": self.ecom_stat,
+            "ecom_exec": self.ecom_exec,
+            "ecom_write": self.ecom_write,
+            "ecom_delete": self.ecom_delete,
+            "ecom_answer": self.ecom_answer,
         }
         handler = handlers.get(method)
         if handler is None:
@@ -179,11 +182,8 @@ class BitgnProxy:
         )
         return proto_dict(response)
 
-    def pcm_context(self, params: dict[str, Any]) -> dict[str, Any]:
-        return proto_dict(self._pcm(params).context(ContextRequest(), timeout_ms=self._timeout_ms))
-
-    def pcm_tree(self, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._pcm(params).tree(
+    def ecom_tree(self, params: dict[str, Any]) -> dict[str, Any]:
+        response = self._ecom(params).tree(
             TreeRequest(
                 root=optional_string(params, "root", "/"),
                 level=optional_int(params, "level", 2),
@@ -192,15 +192,15 @@ class BitgnProxy:
         )
         return proto_dict(response)
 
-    def pcm_list(self, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._pcm(params).list(
-            ListRequest(name=optional_string(params, "path", "/")),
+    def ecom_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        response = self._ecom(params).list(
+            ListRequest(path=optional_string(params, "path", "/")),
             timeout_ms=self._timeout_ms,
         )
         return proto_dict(response)
 
-    def pcm_read(self, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._pcm(params).read(
+    def ecom_read(self, params: dict[str, Any]) -> dict[str, Any]:
+        response = self._ecom(params).read(
             ReadRequest(
                 path=require_string(params, "path"),
                 number=optional_bool(params, "number", False),
@@ -211,8 +211,8 @@ class BitgnProxy:
         )
         return proto_dict(response)
 
-    def pcm_search(self, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._pcm(params).search(
+    def ecom_search(self, params: dict[str, Any]) -> dict[str, Any]:
+        response = self._ecom(params).search(
             SearchRequest(
                 root=optional_string(params, "root", "/"),
                 pattern=require_string(params, "pattern"),
@@ -222,63 +222,63 @@ class BitgnProxy:
         )
         return proto_dict(response)
 
-    def pcm_find(self, params: dict[str, Any]) -> dict[str, Any]:
-        find_type = FIND_TYPE_BY_NAME.get(optional_string(params, "type", "all"))
-        if find_type is None:
-            raise ProxyFailure("find type must be all, files, or dirs", code="bad_request")
-        response = self._pcm(params).find(
+    def ecom_find(self, params: dict[str, Any]) -> dict[str, Any]:
+        kind = NODE_KIND_BY_NAME.get(optional_string(params, "kind", "all"))
+        if kind is None:
+            raise ProxyFailure("find kind must be all, file, or dir", code="bad_request")
+        response = self._ecom(params).find(
             FindRequest(
                 root=optional_string(params, "root", "/"),
                 name=optional_string(params, "name", ""),
-                type=find_type,
+                kind=kind,
                 limit=optional_int(params, "limit", 20),
             ),
             timeout_ms=self._timeout_ms,
         )
         return proto_dict(response)
 
-    def pcm_write(self, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._pcm(params).write(
-            WriteRequest(
+    def ecom_stat(self, params: dict[str, Any]) -> dict[str, Any]:
+        response = self._ecom(params).stat(
+            StatRequest(path=require_string(params, "path")),
+            timeout_ms=self._timeout_ms,
+        )
+        return proto_dict(response)
+
+    def ecom_exec(self, params: dict[str, Any]) -> dict[str, Any]:
+        response = self._ecom(params).exec(
+            ExecRequest(
                 path=require_string(params, "path"),
-                content=require_string(params, "content"),
-                start_line=optional_int(params, "start_line", 0),
-                end_line=optional_int(params, "end_line", 0),
+                args=optional_string_list(params, "args"),
+                stdin=optional_string(params, "stdin", ""),
             ),
             timeout_ms=self._timeout_ms,
         )
         return proto_dict(response)
 
-    def pcm_delete(self, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._pcm(params).delete(
+    def ecom_write(self, params: dict[str, Any]) -> dict[str, Any]:
+        response = self._ecom(params).write(
+            WriteRequest(
+                path=require_string(params, "path"),
+                content=require_string(params, "content"),
+                if_match_sha256=optional_string(params, "if_match_sha256", ""),
+            ),
+            timeout_ms=self._timeout_ms,
+        )
+        return proto_dict(response)
+
+    def ecom_delete(self, params: dict[str, Any]) -> dict[str, Any]:
+        response = self._ecom(params).delete(
             DeleteRequest(path=require_string(params, "path")),
             timeout_ms=self._timeout_ms,
         )
         return proto_dict(response)
 
-    def pcm_mkdir(self, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._pcm(params).mk_dir(
-            MkDirRequest(path=require_string(params, "path")),
-            timeout_ms=self._timeout_ms,
-        )
-        return proto_dict(response)
-
-    def pcm_move(self, params: dict[str, Any]) -> dict[str, Any]:
-        response = self._pcm(params).move(
-            MoveRequest(
-                from_name=require_string(params, "from"),
-                to_name=require_string(params, "to"),
-            ),
-            timeout_ms=self._timeout_ms,
-        )
-        return proto_dict(response)
-
-    def pcm_answer(self, params: dict[str, Any]) -> dict[str, Any]:
+    def ecom_answer(self, params: dict[str, Any]) -> dict[str, Any]:
         outcome_name = optional_string(params, "outcome", "OUTCOME_OK")
         outcome = OUTCOME_BY_NAME.get(outcome_name)
         if outcome is None:
             raise ProxyFailure(f"unknown outcome: {outcome_name}", code="bad_request")
-        response = self._pcm(params).answer(
+        response = self._ecom(params).answer(
             AnswerRequest(
                 message=require_string(params, "message"),
                 outcome=outcome,
@@ -288,12 +288,12 @@ class BitgnProxy:
         )
         return proto_dict(response)
 
-    def _pcm(self, params: dict[str, Any]) -> PcmRuntimeClientSync:
+    def _ecom(self, params: dict[str, Any]) -> EcomRuntimeClientSync:
         harness_url = require_string(params, "harness_url")
-        client = self._pcm_clients.get(harness_url)
+        client = self._ecom_clients.get(harness_url)
         if client is None:
-            client = PcmRuntimeClientSync(harness_url, timeout_ms=self._timeout_ms)
-            self._pcm_clients[harness_url] = client
+            client = EcomRuntimeClientSync(harness_url, timeout_ms=self._timeout_ms)
+            self._ecom_clients[harness_url] = client
         return client
 
 

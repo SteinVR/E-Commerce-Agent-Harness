@@ -35,7 +35,7 @@ export type CodeActCommitDecision = {
   current_revision: number;
 };
 
-const MUTATION_TOOLS = new Set<MutationToolName>(["write", "delete", "mkdir", "move"]);
+const MUTATION_TOOLS = new Set<MutationToolName>(["write", "delete"]);
 const REQUIRED_CHECKS: MutationPlanCheckName[] = [
   "security",
   "docs_consistency",
@@ -212,7 +212,7 @@ function normalizeChecks(value: unknown): Record<MutationPlanCheckName, Mutation
 function normalizeChange(value: unknown, index: number): CodeActChange | string {
   const change = asRecord(value);
   const tool = change.tool;
-  if (tool !== "write" && tool !== "delete" && tool !== "mkdir" && tool !== "move") {
+  if (tool !== "write" && tool !== "delete") {
     return `codeact proposal change ${index} has invalid tool`;
   }
   const operation = normalizeOperationFields(change, tool, index);
@@ -222,6 +222,9 @@ function normalizeChange(value: unknown, index: number): CodeActChange | string 
   const content = change.content;
   if (tool === "write" && typeof content !== "string") {
     return `codeact proposal change ${index} for write requires content`;
+  }
+  if (tool === "write" && typeof change.if_match_sha256 !== "string") {
+    return `codeact proposal change ${index} for write requires if_match_sha256`;
   }
   if (tool !== "write" && content !== undefined) {
     return `codeact proposal change ${index} for ${tool} must not include content`;
@@ -243,9 +246,10 @@ function normalizeOperationFields(
     authority: stringField(change, "authority"),
     scope: stringField(change, "scope"),
     required_by: stringField(change, "required_by"),
+    expected_state_change: stringField(change, "expected_state_change"),
     evidence_refs: arrayStringField(change, "evidence_refs"),
   };
-  for (const field of ["purpose", "authority", "scope", "required_by"] as const) {
+  for (const field of ["purpose", "authority", "scope", "required_by", "expected_state_change"] as const) {
     if (base[field].trim().length === 0) {
       return `codeact proposal change ${index} requires ${field}`;
     }
@@ -256,19 +260,15 @@ function normalizeOperationFields(
   if (!MUTATION_TOOLS.has(tool)) {
     return `codeact proposal change ${index} has invalid mutation tool`;
   }
-  if (tool === "move") {
-    const from = stringField(change, "from");
-    const to = stringField(change, "to");
-    if (from.trim().length === 0 || to.trim().length === 0) {
-      return `codeact proposal change ${index} for move requires from and to`;
-    }
-    return { ...base, from, to };
-  }
   const path = stringField(change, "path");
   if (path.trim().length === 0) {
     return `codeact proposal change ${index} for ${tool} requires path`;
   }
-  return { ...base, path };
+  return {
+    ...base,
+    path,
+    ...(tool === "write" ? { if_match_sha256: stringField(change, "if_match_sha256") } : {}),
+  };
 }
 
 function stringField(record: Record<string, unknown>, key: string): string {

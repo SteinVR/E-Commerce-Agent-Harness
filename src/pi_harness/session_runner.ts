@@ -9,7 +9,7 @@ import {
   type AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
 
-import { createBitgnTrialTools } from "../pi_extensions/bitgn_trial_tools/tools.js";
+import { ECOM_CODEACT_TOOL_NAMES, createBitgnTrialTools } from "../pi_extensions/bitgn_trial_tools/tools.js";
 import { createChecklistTool } from "../pi_extensions/checklist/tools.js";
 import { createCodeActTools } from "../pi_extensions/codeact/tools.js";
 import { createLoadSkillTool } from "../pi_extensions/harness_skills/tools.js";
@@ -214,7 +214,7 @@ export async function runTrialSession(options: {
       skillGate,
       checklistGate,
       codeActGate,
-      includeTools: modePolicy.nativeToolPlane === "readonly" ? ["context", "tree", "list", "read", "search", "find"] : undefined,
+      includeTools: modePolicy.nativeToolPlane === "inspect-command" ? ECOM_CODEACT_TOOL_NAMES : undefined,
       mutationBlockReason: () =>
         mutationBlock.finalAnswerRecovery ? FINAL_ANSWER_RECOVERY_MUTATION_BLOCK_REASON : undefined,
     });

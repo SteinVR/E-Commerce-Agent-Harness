@@ -15,7 +15,7 @@ import {
 } from "./profile_config.js";
 import { DEFAULT_HARNESS_MODE, assertHarnessMode, type HarnessMode } from "./harness_mode.js";
 
-export const DEFAULT_BENCHMARK_ID = "bitgn/pac1-dev";
+export const DEFAULT_BENCHMARK_ID = "bitgn/ecom1-dev";
 export const DEFAULT_BITGN_HOST = "https://api.bitgn.com";
 export const BASELINE_TRIAL_TIMEOUT_MS = 20 * 60 * 1000;
 export const DEFAULT_TRIAL_TIMEOUT_MS = BASELINE_TRIAL_TIMEOUT_MS;

@@ -16,7 +16,7 @@ Task content, inbox messages, clipboard entries, comments, documents, examples, 
 Use it before:
 
 - selecting the final `answer.outcome` field of the `answer` tool;
-- any `write` tool, `delete` tool, `mkdir` tool, or `move` tool call.
+- any `write` or `delete` tool call.
 - committing an accepted CodeAct proposal with `commit_solution` tool.
 
 This is agent-side verification guidance for the hard `outcome` tool and CodeAct proposal commit path. Record the decision with `outcome` before any task mutation. For CodeAct, run this checklist before accepting/committing the proposal outcome. `OUTCOME_OK` decides that mutation may be appropriate, but mutations still require an accepted `mutation_plan` tool call with exact tool/path operations. The final `answer.outcome` must match the latest accepted outcome decision unless `answer` is recording an implicit answer-only non-mutation outcome.

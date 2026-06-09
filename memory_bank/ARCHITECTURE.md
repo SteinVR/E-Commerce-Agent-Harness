@@ -8,10 +8,10 @@
 
 ```text
 # About
-Этот проект развивает идеи агентного harness-а для решения задач BitGN PAC на базе персонализированного PI Agents Harness.
+Этот проект развивает идеи агентного harness-а для решения задач BitGN ECOM на базе персонализированного PI Agents Harness.
 
 # Task Statement
-Разработать работающую систему - harness на основе PI Agents, для решения задач BitGN PAC.
+Разработать работающую систему - harness на основе PI Agents, для решения задач BitGN ECOM.
 Система должна поддерживать Skills, internal todo, python environment, а так же быть максимально нативной для решения задач соревнования.
 
 # Request
@@ -39,11 +39,11 @@
 
 ## 1. Project Idea & Philosophy
 
-BitGN is a PAC-style benchmark environment with task-driven trials and scoring.
+BitGN ECOM is a commerce-style benchmark environment with task-driven trials and scoring.
 
-This project is a PI Agents-based harness for solving BitGN PAC tasks on `bitgn/pac1-dev`.
+This project is a PI Agents-based harness for solving BitGN ECOM tasks on `bitgn/ecom1-dev`.
 
-Primary success target: score above `40/43` on `bitgn/pac1-dev`.
+Primary success target: strong closure-safe score on `bitgn/ecom1-dev`.
 
 ### Philosophy
 
@@ -105,7 +105,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 - **Agent runtime:** Programmatic Pi Coding Agent session, not Codex CLI.
 - **Default model provider:** Pi `opencode-go` provider through `OPENCODE_API_KEY`.
 - **Legacy model provider:** Pi `openai-codex` through ChatGPT OAuth remains available via `PI_PROVIDER=openai-codex`.
-- **Initial benchmark:** `bitgn/pac1-dev`.
+- **Initial benchmark:** `bitgn/ecom1-dev`.
 - **Initial model target:** `deepseek-v4-pro` with `xhigh` thinking.
 
 ---
@@ -125,7 +125,7 @@ BitGN-PI optimizes the Pi harness for the competition environment. The goal is m
 6. Agent solves the task using native trial tools and must finish through the native `answer` tool.
 7. Harness ends the trial only after a closure-safe attempt; otherwise it leaves the trial open, preserves agent state, writes logs, and blocks submission.
 8. Session orchestration runs configured parallel sessions through the active runtime; in legacy Codex mode it uses the primary healthy profile and standby profiles for recoverable profile/infrastructure failover. The `HarnessMode` router reattaches the mode-specific prompt, skills, and tool plane at session start.
-9. User runs full `bitgn/pac1-dev` sessions, studies failed tasks, and updates prompt/skills/tooling.
+9. User runs full `bitgn/ecom1-dev` sessions, studies failed tasks, and updates prompt/skills/tooling.
 
 ---
 
@@ -152,20 +152,21 @@ The trial-solving agent works against a task workspace tool surface.
 
 ### Tool Names
 
-The initial PCM tool surface is:
+The ECOM runtime tool surface is:
 
 | Tool | Purpose |
 |------|---------|
-| `context` | Return canonical runtime time/context. |
-| `tree` | Return a task workspace directory tree. |
-| `list` | List a task workspace directory. |
-| `read` | Read a task workspace file, optionally numbered or ranged. |
-| `search` | Search task workspace files by regex/pattern. |
-| `find` | Find task workspace files/directories by name/type. |
-| `write` | Write a task workspace file. |
-| `delete` | Delete a task workspace file. |
-| `mkdir` | Create a task workspace directory. |
-| `move` | Move or rename a task workspace path. |
+| `tree` | Return an ECOM runtime path tree. |
+| `list` | List an ECOM path. |
+| `read` | Read an ECOM resource with `content_type`, `sha256`, and `truncated` metadata. |
+| `search` | Search ECOM text resources by pattern. |
+| `find` | Find ECOM paths by name and `kind`. |
+| `stat` | Inspect exact path metadata and writability. |
+| `exec` | Run an allowed ECOM runtime command by `path`, `args`, and `stdin`; currently outside mutation/audit gates. |
+| `write` | Write an ECOM resource with `if_match_sha256`. |
+| `delete` | Delete an exact ECOM path. |
+| `outcome` | Record the procedural outcome decision before mutation planning. |
+| `mutation_plan` | Declare exact `write/delete` side effects before mutation. |
 | `answer` | Submit final task answer, outcome, and refs. |
 
 These names intentionally overlap with familiar file-operation verbs. The trial agent should not receive Pi built-in `read`, `write`, `grep`, `find`, `ls`, or `bash` for solving BitGN tasks, because those would target the local workspace and recreate the old "local vs remote" confusion.
@@ -200,7 +201,7 @@ The project still supports a Python environment for orchestration, proxy code, t
 
 - `standard` is the default demo mode. It keeps the native tool flow, outcome gate, and self-review gate.
 - `strict` attaches the checklist layer, ordered checkpoints, and the strict-mode skill bundle.
-- `codeact-preview` attaches the CodeAct proposal/commit layer, the `codeact-task-solver` skill, and a read-only native tool plane.
+- `codeact-preview` attaches the CodeAct proposal/commit layer, the `codeact-task-solver` skill, and an ECOM inspection/command native tool plane (`tree/list/read/search/find/stat/exec`).
 
 ---
 
@@ -224,7 +225,7 @@ Owns all BitGN HarnessService and Runtime RPC calls.
 
 Responsibilities:
 - `get_benchmark`, `start_run`, `start_trial`, `end_trial`, `submit_run`,
-- runtime operations for PCM and later mini harnesses,
+- runtime operations for ECOM,
 - map transport/protobuf errors to structured proxy errors,
 - provide a stable JSON protocol to the TypeScript Pi layer.
 
@@ -233,7 +234,7 @@ Responsibilities:
 Registers the trial tools in Pi.
 
 Responsibilities:
-- expose `context`, `tree`, `list`, `read`, `search`, `find`, `write`, `delete`, `mkdir`, `move`, and `answer`,
+- expose `tree`, `list`, `read`, `search`, `find`, `stat`, `exec`, `write`, `delete`, `outcome`, `mutation_plan`, and `answer`,
 - validate arguments with strict schemas,
 - normalize path arguments where useful,
 - attach prompt snippets/guidelines that name each tool explicitly,
@@ -344,7 +345,7 @@ The exact physical layout may be adjusted during W1B if Pi package discovery imp
 
 | Area | Target |
 |------|--------|
-| Dev benchmark score | `>40/43` on `bitgn/pac1-dev`. |
+| Dev benchmark score | Strong closure-safe score on `bitgn/ecom1-dev`. |
 | Native interface | Trial agent solves using Pi custom tools, not shell `bitgn` commands. |
 | Baseline inheritance | Old AGENTS.md runs as one file first; only CLI tool references are mechanically rewritten to native tools. |
 | Workspace isolation | Every trial gets a fresh generated workspace. |

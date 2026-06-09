@@ -17,13 +17,13 @@ export type MutationPlanCheck = {
 export type MutationPlanOperation = {
   tool: MutationToolName;
   path?: string | undefined;
-  from?: string | undefined;
-  to?: string | undefined;
+  if_match_sha256?: string | undefined;
   purpose: string;
   evidence_refs: string[];
   authority: string;
   scope: string;
   required_by: string;
+  expected_state_change: string;
 };
 
 export type MutationPlanInput = {
@@ -34,8 +34,7 @@ export type MutationPlanInput = {
 
 export type MutationRequest = {
   path?: string | undefined;
-  from?: string | undefined;
-  to?: string | undefined;
+  if_match_sha256?: string | undefined;
 };
 
 export type MutationPlanDecision = {
@@ -59,8 +58,7 @@ export type MutationPlanMutationDecision = {
 type StoredMutationPlanOperation = MutationPlanOperation & {
   consumed: boolean;
   normalized_path?: string | undefined;
-  normalized_from?: string | undefined;
-  normalized_to?: string | undefined;
+  normalized_if_match_sha256?: string | undefined;
 };
 
 type StoredMutationPlan = {
@@ -80,7 +78,7 @@ const REQUIRED_CHECKS: MutationPlanCheckName[] = [
   "record_flags",
 ];
 
-const MUTATION_TOOLS = new Set<MutationToolName>(["write", "delete", "mkdir", "move"]);
+const MUTATION_TOOLS = new Set<MutationToolName>(["write", "delete"]);
 
 export class MutationPlanGate {
   private plan: StoredMutationPlan | undefined;
@@ -236,9 +234,11 @@ export class MutationPlanGate {
 
   private publicOperations(): MutationPlanOperation[] {
     return (
-      this.plan?.operations.map(({ consumed: _consumed, normalized_path: _path, normalized_from: _from, normalized_to: _to, ...operation }) => ({
-        ...operation,
-      })) ?? []
+      this.plan?.operations.map(
+        ({ consumed: _consumed, normalized_path: _path, normalized_if_match_sha256: _sha, ...operation }) => ({
+          ...operation,
+        }),
+      ) ?? []
     );
   }
 }
@@ -264,17 +264,16 @@ function validatePlanInput(input: MutationPlanInput): string | undefined {
     if (!MUTATION_TOOLS.has(operation.tool)) {
       return `${prefix} has invalid tool`;
     }
-    if (operation.tool === "move") {
-      if (!nonEmpty(operation.from) || !nonEmpty(operation.to)) {
-        return `${prefix} for move requires from and to`;
-      }
-    } else if (!nonEmpty(operation.path)) {
+    if (!nonEmpty(operation.path)) {
       return `${prefix} for ${operation.tool} requires path`;
     }
-    for (const field of ["purpose", "authority", "scope", "required_by"] as const) {
+    for (const field of ["purpose", "authority", "scope", "required_by", "expected_state_change"] as const) {
       if (!nonEmpty(operation[field])) {
         return `${prefix} requires ${field}`;
       }
+    }
+    if (operation.tool === "write" && typeof operation.if_match_sha256 !== "string") {
+      return `${prefix} for write requires if_match_sha256; use an empty string only for explicit creation semantics`;
     }
     if (!Array.isArray(operation.evidence_refs) || operation.evidence_refs.length === 0 || operation.evidence_refs.some((ref) => !nonEmpty(ref))) {
       return `${prefix} requires non-empty evidence_refs`;
@@ -288,8 +287,7 @@ function normalizeOperation(operation: MutationPlanOperation): StoredMutationPla
     ...operation,
     consumed: false,
     ...(operation.path ? { normalized_path: normalizePath(operation.path) } : {}),
-    ...(operation.from ? { normalized_from: normalizePath(operation.from) } : {}),
-    ...(operation.to ? { normalized_to: normalizePath(operation.to) } : {}),
+    ...(operation.if_match_sha256 !== undefined ? { normalized_if_match_sha256: operation.if_match_sha256.trim() } : {}),
   };
 }
 
@@ -297,15 +295,15 @@ function mutationMatches(operation: StoredMutationPlanOperation, tool: MutationT
   if (operation.tool !== tool) {
     return false;
   }
-  if (tool === "move") {
-    return operation.normalized_from === normalizePath(request.from) && operation.normalized_to === normalizePath(request.to);
+  if (operation.normalized_path !== normalizePath(request.path)) {
+    return false;
   }
-  return operation.normalized_path === normalizePath(request.path);
+  return tool !== "write" || operation.normalized_if_match_sha256 === (request.if_match_sha256 ?? "").trim();
 }
 
 function formatMutation(tool: MutationToolName, request: MutationRequest): string {
-  if (tool === "move") {
-    return `move ${request.from ?? ""} -> ${request.to ?? ""}`;
+  if (tool === "write") {
+    return `write ${request.path ?? ""} if_match_sha256=${request.if_match_sha256 ?? ""}`;
   }
   return `${tool} ${request.path ?? ""}`;
 }

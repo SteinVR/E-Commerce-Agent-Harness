@@ -138,8 +138,8 @@ export class BitgnProxyClient {
     return this.call<TrialResult>("end_trial", { trial_id: trialId });
   }
 
-  async pcm<T>(method: string, harnessUrl: string, params: Record<string, unknown> = {}): Promise<T> {
-    return this.call<T>(`pcm_${method}`, { ...params, harness_url: harnessUrl });
+  async ecom<T>(method: string, harnessUrl: string, params: Record<string, unknown> = {}): Promise<T> {
+    return this.call<T>(`ecom_${method}`, { ...params, harness_url: harnessUrl });
   }
 
   private async call<T>(method: string, params: Record<string, unknown>): Promise<T> {

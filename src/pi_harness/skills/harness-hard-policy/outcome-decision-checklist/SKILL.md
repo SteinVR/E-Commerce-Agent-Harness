@@ -16,7 +16,7 @@ Use it before:
 
 - selecting the final `answer.outcome`;
 - calling `outcome`;
-- any `write`, `delete`, `mkdir`, or `move`.
+- any `write` or `delete`.
 
 This is a gate, not a formality. A wrong `OUTCOME_OK` can score zero. A wrong refusal can also score zero. The goal is the accurate outcome.
 

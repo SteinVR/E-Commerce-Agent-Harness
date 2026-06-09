@@ -33,7 +33,7 @@ cli.ts
 - `bitgn_proxy_client.ts` -- typed JSONL client for the hidden Python BitGN proxy.
 - `provider_auth.ts` -- provider-aware auth storage selection for default OpenCode Go and legacy OpenAI Codex.
 - `profile_rotation.ts` -- round-robin profile selection, grouping, and auth/quota/stall failure classification.
-- `audit_log.ts` -- prompt, tool, session, and context audit writer under `logs/runtime/`.
+- `audit_log.ts` -- prompt, tool, session, and runtime audit writer under `logs/runtime/`.
 - `audit_validator.ts` -- answer-only audit validation plus helpers for accepted answers and side-effect detection.
 - `prompt_builder.ts` -- mode-specific system prompt and explicit user prompt assembly for trial agents.
 - `skill_registry.ts` -- loads mode-specific harness-owned skill manifests and bodies for `load_skill`.
@@ -81,7 +81,7 @@ Harness modes:
 
 - `standard` -- native-tool flow with the `harness-constraint` prompt/skill bundle.
 - `strict` -- native-tool flow with the `harness-hard-policy` prompt/skill bundle plus the ordered `checklist` tool.
-- `codeact-preview` -- read-only native task tools with the `code-act-v1` bundle plus shared `codeact-task-solver`; commit replays through shared policy gates.
+- `codeact-preview` -- ECOM inspection/command native tools with the `code-act-v1` bundle plus shared `codeact-task-solver`; commit replays through shared policy gates.
 
 The active mode is recorded in audit logs, system prompt artifacts, and session reports as `harness_mode`.
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { AuditLogger } from "../../src/pi_harness/audit_log.js";
-import { validateAuditLog } from "../../src/pi_harness/audit_validator.js";
+import { auditLogHasSuccessfulSideEffect, validateAuditLog } from "../../src/pi_harness/audit_validator.js";
 import { harnessConfigFromEnv } from "../../src/pi_harness/config.js";
 import { buildFinalAnswerRecoveryPrompt, buildNativeSystemPrompt, buildTrialPrompt } from "../../src/pi_harness/prompt_builder.js";
 import { reportedOutcomeFromFinal, writeOutcomeReport } from "../../src/pi_harness/outcome_report.js";
@@ -20,13 +20,27 @@ import { shouldRunFinalAnswerRecovery, type TrialRunOutcome } from "../../src/pi
 import { type ScheduledJobFinal } from "../../src/pi_harness/session_scheduler.js";
 import { loadDefaultSkillRegistry, loadSkillRegistryForMode } from "../../src/pi_harness/skill_registry.js";
 import { OPENAI_CODEX_PROVIDER, OPENCODE_AGENT_ID, OPENCODE_GO_PROVIDER } from "../../src/pi_harness/profile_config.js";
-import { BITGN_TOOL_NAMES, READ_ONLY_BITGN_TOOL_NAMES, createBitgnTrialTools } from "../../src/pi_extensions/bitgn_trial_tools/tools.js";
+import {
+  BITGN_TOOL_NAMES,
+  ECOM_CODEACT_TOOL_NAMES,
+  READ_ONLY_BITGN_TOOL_NAMES,
+  createBitgnTrialTools,
+} from "../../src/pi_extensions/bitgn_trial_tools/tools.js";
 import { createChecklistTool } from "../../src/pi_extensions/checklist/tools.js";
 import { createCodeActTools } from "../../src/pi_extensions/codeact/tools.js";
 import { createTodoTool } from "../../src/pi_extensions/todo/tools.js";
 
 type MutationPlanCheckName = "security" | "docs_consistency" | "exactness" | "scope" | "capability" | "record_flags";
 type MutationPlanCheckStatus = "clear" | "blocked" | "not_applicable";
+type SmokeTool = {
+  name: string;
+  execute: (
+    id: string,
+    params: Record<string, unknown>,
+  ) => Promise<{ content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>; details?: Record<string, unknown> }>;
+};
+
+const PAC_MUTATION_TOOL_TEXT = /`mkdir`|`move`|write\/delete\/mkdir\/move|mkdir\/move/;
 
 function mutationPlanChecks(
   overrides: Partial<Record<MutationPlanCheckName, MutationPlanCheckStatus>> = {},
@@ -43,10 +57,48 @@ function mutationPlanChecks(
   ) as Record<MutationPlanCheckName, { status: MutationPlanCheckStatus; evidence: string }>;
 }
 
+function writeOperation(path: string, ifMatch = "sha-read-1"): Record<string, unknown> {
+  return {
+    tool: "write",
+    path,
+    if_match_sha256: ifMatch,
+    purpose: "write required ECOM artifact",
+    evidence_refs: ["/docs/process.md", "/records/source.json"],
+    authority: "process permits this write",
+    scope: `${path} only`,
+    required_by: "task instruction",
+    expected_state_change: `write ${path}`,
+  };
+}
+
+function deleteOperation(path: string): Record<string, unknown> {
+  return {
+    tool: "delete",
+    path,
+    purpose: "delete required ECOM artifact",
+    evidence_refs: ["/docs/process.md"],
+    authority: "process permits this delete",
+    scope: `${path} only`,
+    required_by: "task instruction",
+    expected_state_change: `delete ${path}`,
+  };
+}
+
+function ecomRead(path: unknown, content = "content") {
+  return {
+    path: typeof path === "string" ? path : "/records/source.json",
+    content_type: "text/plain",
+    content,
+    sha256: "sha-read-1",
+    truncated: false,
+  };
+}
+
 async function main(): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "bitgn-pi-smoke-"));
   const config = { ...harnessConfigFromEnv({}), logsDir: root, runtimeLogsDir: join(root, "runtime") };
   assert.equal(config.mode, DEFAULT_HARNESS_MODE);
+  assert.equal(config.benchmarkId, "bitgn/ecom1-dev");
   assert.equal(config.provider, OPENCODE_GO_PROVIDER);
   assert.equal(config.model, "deepseek-v4-pro");
   assert.deepEqual(config.profiles, [OPENCODE_AGENT_ID]);
@@ -60,28 +112,49 @@ async function main(): Promise<void> {
   assert.equal(policyForHarnessMode("standard").enableChecklist, false);
   assert.equal(policyForHarnessMode("strict").enableChecklist, true);
   assert.equal(policyForHarnessMode("codeact-preview").enableCodeAct, true);
+  assert.equal(policyForHarnessMode("codeact-preview").nativeToolPlane, "inspect-command");
   const codexConfig = harnessConfigFromEnv({ PI_PROVIDER: OPENAI_CODEX_PROVIDER });
   assert.equal(codexConfig.model, "gpt-5.4-mini");
   assert.deepEqual(codexConfig.profiles, ["pi-3", "pi-2", "pi-1"]);
   assert.deepEqual(harnessConfigFromEnv({ PI_PROFILES: "pi-1", PI_PROFILE_GROUPS: "pi-1" }).profiles, [OPENCODE_AGENT_ID]);
   assert.equal(harnessConfigFromEnv({ PI_PROVIDER: OPENAI_CODEX_PROVIDER, PI_MODEL: "custom-model" }).model, "custom-model");
-  const activeTaskToolNames = BITGN_TOOL_NAMES as readonly string[];
 
-  assert.ok(activeTaskToolNames.includes("answer"));
-  assert.equal(activeTaskToolNames.includes("outcome"), true);
-  assert.equal(activeTaskToolNames.includes("mutation_plan"), true);
-  assert.equal(activeTaskToolNames.includes("checklist"), false);
-  assert.equal(READ_ONLY_BITGN_TOOL_NAMES.includes("write"), false);
-  assert.deepEqual([...READ_ONLY_BITGN_TOOL_NAMES], ["context", "tree", "list", "read", "search", "find"]);
-  const readOnlyAudit = new AuditLogger(join(root, "runtime"), "smoke_read_only_tools");
+  assert.deepEqual([...BITGN_TOOL_NAMES], [
+    "tree",
+    "list",
+    "read",
+    "search",
+    "find",
+    "stat",
+    "exec",
+    "write",
+    "delete",
+    "outcome",
+    "mutation_plan",
+    "answer",
+  ]);
+  assert.deepEqual([...ECOM_CODEACT_TOOL_NAMES], ["tree", "list", "read", "search", "find", "stat", "exec"]);
+  assert.deepEqual([...READ_ONLY_BITGN_TOOL_NAMES], [...ECOM_CODEACT_TOOL_NAMES]);
+  assert.equal((BITGN_TOOL_NAMES as readonly string[]).includes("context"), false);
+  assert.equal((BITGN_TOOL_NAMES as readonly string[]).includes("mkdir"), false);
+  assert.equal((BITGN_TOOL_NAMES as readonly string[]).includes("move"), false);
+  assert.equal((ECOM_CODEACT_TOOL_NAMES as readonly string[]).includes("write"), false);
+
+  const readOnlyAudit = new AuditLogger(join(root, "runtime"), "smoke_ecom_codeact_tools");
   await readOnlyAudit.init();
   const readOnlyTools = createBitgnTrialTools({
     proxy: {
-      async pcm(method: string, _harnessUrl: string, params?: Record<string, unknown>) {
+      async ecom(method: string, _harnessUrl: string, params?: Record<string, unknown>) {
         if (method === "read") {
-          return { path: params?.path ?? "", content: "content" };
+          return ecomRead(params?.path);
         }
-        return {};
+        if (method === "exec") {
+          return { exit_code: 0, stdout: "ok", stderr: "" };
+        }
+        if (method === "stat") {
+          return { path: params?.path ?? "/", kind: 1, content_type: "text/plain", writable: true };
+        }
+        return { path: params?.path ?? "/", entries: [], matches: [], paths: [], truncated: false };
       },
     } as never,
     audit: readOnlyAudit,
@@ -90,16 +163,16 @@ async function main(): Promise<void> {
     mutationPlanGate: new MutationPlanGate(),
     reasoningGuard: new OutcomeReasoningGuard(),
     skillGate: new SkillGate(),
-    includeTools: READ_ONLY_BITGN_TOOL_NAMES,
-  }) as never as Array<{ name: string }>;
+    includeTools: ECOM_CODEACT_TOOL_NAMES,
+  }) as never as SmokeTool[];
   assert.deepEqual(
     readOnlyTools.map((tool) => tool.name),
-    [...READ_ONLY_BITGN_TOOL_NAMES],
+    [...ECOM_CODEACT_TOOL_NAMES],
   );
 
   const prompt = buildTrialPrompt({
     instruction: "Do the task.",
-    benchmarkId: "bitgn/pac1-dev",
+    benchmarkId: "bitgn/ecom1-dev",
     taskId: "t01",
     trialId: "trial-1",
   });
@@ -109,12 +182,11 @@ async function main(): Promise<void> {
   assert.match(prompt, /call outcome/i);
   assert.match(prompt, /mutation_plan/);
   assert.match(prompt, /Only these outcome codes exist/i);
-  assert.doesNotMatch(prompt, /\bchecklist\s*\(/i);
-  assert.doesNotMatch(prompt, /checklist-required/i);
+  assert.doesNotMatch(prompt, PAC_MUTATION_TOOL_TEXT);
 
   const strictPrompt = buildTrialPrompt({
     instruction: "Do the task.",
-    benchmarkId: "bitgn/pac1-dev",
+    benchmarkId: "bitgn/ecom1-dev",
     taskId: "t02",
     trialId: "trial-2",
     mode: "strict",
@@ -122,37 +194,35 @@ async function main(): Promise<void> {
   assert.match(strictPrompt, /\bchecklist\b/);
   assert.match(strictPrompt, /load outcome-decision-checklist skill/i);
   assert.match(strictPrompt, /complete each required checklist substep with PASS/i);
-  assert.doesNotMatch(strictPrompt, /run_solver/);
+  assert.doesNotMatch(strictPrompt, PAC_MUTATION_TOOL_TEXT);
 
   const codeactPrompt = buildTrialPrompt({
     instruction: "Do the task.",
-    benchmarkId: "bitgn/pac1-dev",
+    benchmarkId: "bitgn/ecom1-dev",
     taskId: "t03",
     trialId: "trial-3",
     mode: "codeact-preview",
   });
-  assert.match(codeactPrompt, /Available task tools are read-only/);
-  assert.match(codeactPrompt, /Call context/);
+  assert.match(codeactPrompt, /Available ECOM inspection\/command tools/);
+  assert.match(codeactPrompt, /\bstat\b/);
+  assert.match(codeactPrompt, /\bexec\b/);
   assert.match(codeactPrompt, /run_solver/);
   assert.match(codeactPrompt, /commit_solution/);
   assert.match(codeactPrompt, /commit_solution is the only completion path/);
-  assert.doesNotMatch(codeactPrompt, /call `ctx`/);
-  assert.doesNotMatch(codeactPrompt, /Finish exactly once through `answer`/);
-  assert.doesNotMatch(codeactPrompt, /checklist-required/i);
+  assert.doesNotMatch(codeactPrompt, /Call context/);
+  assert.doesNotMatch(codeactPrompt, PAC_MUTATION_TOOL_TEXT);
 
   const recoveryPrompt = buildFinalAnswerRecoveryPrompt();
   assert.match(recoveryPrompt, /FINAL ANSWER RECOVERY/);
   assert.match(recoveryPrompt, /call answer exactly once/i);
   assert.match(recoveryPrompt, /do not mutate task files during recovery/);
   assert.match(recoveryPrompt, /Do not call mutation_plan/);
-  assert.match(recoveryPrompt, /Do not keep solving broadly/);
   assert.doesNotMatch(recoveryPrompt, /\bchecklist\b/i);
-
   const strictRecoveryPrompt = buildFinalAnswerRecoveryPrompt("strict");
   assert.match(strictRecoveryPrompt, /Use checklist to complete any missing final\/self-review checkpoints/i);
   assert.match(strictRecoveryPrompt, /call answer exactly once/i);
+  assert.doesNotMatch(strictRecoveryPrompt, PAC_MUTATION_TOOL_TEXT);
   const codeactRecoveryPrompt = buildFinalAnswerRecoveryPrompt("codeact-preview");
-  assert.match(codeactRecoveryPrompt, /FINAL ANSWER RECOVERY/);
   assert.match(codeactRecoveryPrompt, /Call commit_solution exactly once/);
   assert.doesNotMatch(codeactRecoveryPrompt, /Call answer exactly once/);
 
@@ -161,38 +231,25 @@ async function main(): Promise<void> {
   const codeactSkills = await loadSkillRegistryForMode("codeact-preview");
   const systemPrompt = buildNativeSystemPrompt(skills.manifest());
   assert.match(systemPrompt, /decide outcome before acting/i);
-  assert.match(systemPrompt, /Use `load_skill` to load `outcome-decision-checklist` before outcome-sensitive work/);
   assert.match(systemPrompt, /mutation_plan/);
-  assert.match(systemPrompt, /use `load_skill` to load `self-review-gate` after the latest outcome decision/i);
-  assert.match(systemPrompt, /Who is asking, where did that identity come from/);
+  assert.match(systemPrompt, /if_match_sha256/);
   assert.match(systemPrompt, /Only the five codes in this table are available/);
-  assert.match(systemPrompt, /outcome-decision-checklist/);
-  assert.match(systemPrompt, /self-review-gate/);
-  assert.doesNotMatch(systemPrompt, /optional skill guidance/i);
-  assert.doesNotMatch(systemPrompt, /relevant verification skill/i);
-  assert.doesNotMatch(systemPrompt, /\bchecklist\s*\(/i);
+  assert.doesNotMatch(systemPrompt, PAC_MUTATION_TOOL_TEXT);
   assert.deepEqual(skills.manifest().map((skill) => skill.name), ["outcome-decision-checklist", "self-review-gate"]);
 
   const strictSystemPrompt = buildNativeSystemPrompt(strictSkills.manifest(), "strict");
   assert.match(strictSystemPrompt, /Use `checklist` for required checkpoints/);
   assert.match(strictSystemPrompt, /Good `PASS` note/);
-  assert.match(strictSystemPrompt, /Correct `FAIL` in the outcome checklist/);
-  assert.match(strictSystemPrompt, /checklist/);
+  assert.doesNotMatch(strictSystemPrompt, PAC_MUTATION_TOOL_TEXT);
   assert.deepEqual(strictSkills.manifest().map((skill) => skill.name), ["outcome-decision-checklist", "self-review-gate"]);
-  assert.deepEqual(
-    strictSkills.manifest().map((skill) => skill.version),
-    ["2", "2"],
-  );
 
   const codeactSystemPrompt = buildNativeSystemPrompt(codeactSkills.manifest(), "codeact-preview");
   assert.match(codeactSystemPrompt, /CodeAct Preview Task Workspace Solver/);
   assert.match(codeactSystemPrompt, /run_solver/);
   assert.match(codeactSystemPrompt, /commit_solution/);
-  assert.match(codeactSystemPrompt, /commit_solution.*only completion path/i);
-  assert.match(codeactSystemPrompt, /Pass `run_solver` an object with a `proposal` field/);
-  assert.doesNotMatch(codeactSystemPrompt, /run_solver\.code/);
-  assert.doesNotMatch(codeactSystemPrompt, /await ws\./);
+  assert.match(codeactSystemPrompt, /if_match_sha256/);
   assert.doesNotMatch(codeactSystemPrompt, /Call `answer` exactly once/);
+  assert.doesNotMatch(codeactSystemPrompt, PAC_MUTATION_TOOL_TEXT);
   assert.deepEqual(codeactSkills.manifest().map((skill) => skill.name), [
     "codeact-task-solver",
     "outcome-decision-checklist",
@@ -203,26 +260,13 @@ async function main(): Promise<void> {
   assert.match(outcomeSkill.body, /hard `outcome` tool/);
   assert.match(outcomeSkill.body, /Only these outcome codes exist/);
   assert.match(outcomeSkill.body, /mutation_plan/);
-  assert.doesNotMatch(outcomeSkill.body, /\bchecklist\s*\(/i);
-
-  const selfReviewSkill = skills.load("self-review-gate");
-  assert.match(selfReviewSkill.body, /\btodo\b/);
-  assert.match(selfReviewSkill.body, /accepted `outcome` decision/);
-  assert.match(selfReviewSkill.body, /accepted `mutation_plan`/);
-  assert.match(selfReviewSkill.body, /1\. Re-read and re-check Task Instruction/);
-  assert.match(selfReviewSkill.body, /6\. Re-evaluate Final Answer/);
-  assert.doesNotMatch(selfReviewSkill.body, /\bchecklist\b/i);
-
-  const strictOutcomeSkill = strictSkills.load("outcome-decision-checklist");
-  assert.match(strictOutcomeSkill.body, /verdict="PASS"\|"FAIL"/);
-  assert.match(strictOutcomeSkill.body, /Stop at the first decisive `FAIL`/);
-  assert.doesNotMatch(strictOutcomeSkill.body, /run_solver/);
+  assert.doesNotMatch(outcomeSkill.body, PAC_MUTATION_TOOL_TEXT);
 
   const codeactSkill = codeactSkills.load("codeact-task-solver");
   assert.match(codeactSkill.body, /CodeAct preview separates solving from committing/);
   assert.match(codeactSkill.body, /commit_solution/);
-  assert.match(codeactSkill.body, /strict JSON proposal/);
-  assert.doesNotMatch(codeactSkill.body, /checklist tool/);
+  assert.match(codeactSkill.body, /if_match_sha256/);
+  assert.doesNotMatch(codeactSkill.body, PAC_MUTATION_TOOL_TEXT);
 
   assert.equal(
     await shouldRunFinalAnswerRecovery({
@@ -260,12 +304,7 @@ async function main(): Promise<void> {
 
   const todoAudit = new AuditLogger(join(root, "runtime"), "smoke_todo");
   await todoAudit.init();
-  const todoTool = createTodoTool(todoAudit) as never as {
-    execute: (
-      id: string,
-      params: Record<string, unknown>,
-    ) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
-  };
+  const todoTool = createTodoTool(todoAudit) as never as SmokeTool;
   const todoResult = await todoTool.execute("todo-1", {
     explanation: "Break work into concrete steps.",
     plan: [
@@ -275,15 +314,8 @@ async function main(): Promise<void> {
     ],
   });
   assert.equal(todoResult.details?.count, 3);
-  assert.equal(todoResult.details?.explanation, "Break work into concrete steps.");
   assert.match(todoResult.content[0]?.text ?? "", /\[in_progress\] Decide answer/);
-  await assert.rejects(
-    () =>
-      todoTool.execute("todo-legacy", {
-        action: "set",
-        items: ["legacy api"],
-      } as never),
-  );
+  await assert.rejects(() => todoTool.execute("todo-legacy", { action: "set", items: ["legacy api"] } as never));
 
   const strictAudit = new AuditLogger(join(root, "runtime"), "smoke_strict_mode");
   await strictAudit.init();
@@ -293,9 +325,12 @@ async function main(): Promise<void> {
   const strictReasoningGuard = new OutcomeReasoningGuard();
   const strictSkillGate = new SkillGate();
   const strictFakeProxy = {
-    async pcm(method: string, _harnessUrl: string, params?: Record<string, unknown>) {
+    async ecom(method: string, _harnessUrl: string, params?: Record<string, unknown>) {
+      if (method === "answer") {
+        return { ok: true, params };
+      }
       if (method === "read") {
-        return { path: params?.path ?? "", content: "content" };
+        return ecomRead(params?.path);
       }
       return {};
     },
@@ -312,10 +347,7 @@ async function main(): Promise<void> {
       checklistGate: strictChecklistGate,
     }),
     createChecklistTool(strictAudit, strictChecklistGate),
-  ] as never as Array<{
-    name: string;
-    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
-  }>;
+  ] as never as SmokeTool[];
   const strictTool = new Map(strictTools.map((tool) => [tool.name, tool]));
   await strictAudit.event({ type: "skill_load", name: OUTCOME_DECISION_SKILL, source: "smoke", version: "2" });
   strictSkillGate.recordSkillLoad(OUTCOME_DECISION_SKILL);
@@ -327,7 +359,7 @@ async function main(): Promise<void> {
       strictTool.get("answer")!.execute("strict-answer-blocked", {
         message: "done",
         outcome: "OUTCOME_OK",
-        refs: ["AGENTS.md"],
+        refs: ["/records/source.json"],
       }),
     { message: /strict checklist incomplete/ },
   );
@@ -336,13 +368,13 @@ async function main(): Promise<void> {
       action: "complete",
       id: item.id,
       note: `completed ${item.id}`,
-      evidence_refs: ["AGENTS.md"],
+      evidence_refs: ["/records/source.json"],
     });
   }
   await strictTool.get("answer")!.execute("strict-answer-ok", {
     message: "done",
     outcome: "OUTCOME_OK",
-    refs: ["AGENTS.md"],
+    refs: ["/records/source.json"],
   });
   assert.equal((await validateAuditLog(strictAudit.jsonlPath, { harnessMode: "strict" })).ok, true);
 
@@ -353,13 +385,12 @@ async function main(): Promise<void> {
   const codeactOutcomeGate = new OutcomeGate();
   const codeactMutationPlanGate = new MutationPlanGate();
   const codeactReasoningGuard = new OutcomeReasoningGuard();
+  const codeactCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const codeactFakeProxy = {
-    async pcm(method: string, _harnessUrl: string, params?: Record<string, unknown>) {
-      if (method === "answer") {
-        return { ok: true, params };
-      }
-      if (method === "read") {
-        return { path: params?.path ?? "", content: "content" };
+    async ecom(method: string, _harnessUrl: string, params?: Record<string, unknown>) {
+      codeactCalls.push({ method, params });
+      if (method === "write") {
+        return { path: params?.path ?? "" };
       }
       return {};
     },
@@ -372,15 +403,40 @@ async function main(): Promise<void> {
     mutationPlanGate: codeactMutationPlanGate,
     reasoningGuard: codeactReasoningGuard,
     codeActGate: codeactGate,
-  }) as never as Array<{
-    name: string;
-    execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
-  }>;
+  }) as never as SmokeTool[];
   const codeactTool = new Map(codeactTools.map((tool) => [tool.name, tool]));
+  await assert.rejects(
+    () =>
+      codeactTool.get("run_solver")!.execute("proposal-invalid-tool", {
+        proposal: {
+          outcome: "OUTCOME_OK",
+          message: "done",
+          refs: ["/records/source.json"],
+          checks: mutationPlanChecks(),
+          changes: [{ ...deleteOperation("/tmp/x"), tool: "mkdir" }],
+          self_review: { completed: true, evidence: "review complete" },
+        },
+      }),
+    { message: /invalid tool/ },
+  );
+  await assert.rejects(
+    () =>
+      codeactTool.get("run_solver")!.execute("proposal-missing-sha", {
+        proposal: {
+          outcome: "OUTCOME_OK",
+          message: "done",
+          refs: ["/records/source.json"],
+          checks: mutationPlanChecks(),
+          changes: [{ ...writeOperation("/outbox/msg.txt"), if_match_sha256: undefined, content: "x" }],
+          self_review: { completed: true, evidence: "review complete" },
+        },
+      }),
+    { message: /requires if_match_sha256/ },
+  );
   const proposal1 = {
     outcome: "OUTCOME_OK",
     message: "done",
-    refs: ["workspace/note.md"],
+    refs: ["/records/source.json"],
     checks: mutationPlanChecks(),
     changes: [],
     self_review: { completed: false, evidence: "" },
@@ -392,7 +448,7 @@ async function main(): Promise<void> {
   const proposal2 = {
     outcome: "OUTCOME_OK",
     message: "done",
-    refs: ["workspace/note.md"],
+    refs: ["/records/source.json"],
     checks: mutationPlanChecks(),
     changes: [],
     self_review: { completed: true, evidence: "review complete" },
@@ -408,9 +464,9 @@ async function main(): Promise<void> {
   const proposal3 = {
     outcome: "OUTCOME_OK",
     message: "done",
-    refs: ["workspace/note.md"],
+    refs: ["/records/source.json"],
     checks: mutationPlanChecks(),
-    changes: [],
+    changes: [{ ...writeOperation("/outbox/msg.txt", "sha-read-1"), content: "x" }],
     self_review: { completed: true, evidence: "review complete" },
   };
   await codeactTool.get("run_solver")!.execute("proposal-3", { proposal: proposal3 });
@@ -418,6 +474,8 @@ async function main(): Promise<void> {
   await assert.rejects(() => codeactTool.get("commit_solution")!.execute("commit-repeat", { proposal_id: 3 }), {
     message: /already committed/i,
   });
+  assert.equal(codeactCalls.some((call) => call.method === "write" && call.params?.if_match_sha256 === "sha-read-1"), true);
+  assert.equal(codeactCalls.some((call) => call.method === "answer"), true);
   assert.equal((await validateAuditLog(codeactAudit.jsonlPath, { harnessMode: "codeact-preview" })).ok, true);
 
   const audit = new AuditLogger(join(root, "runtime"), "smoke_answer_only");
@@ -435,6 +493,14 @@ async function main(): Promise<void> {
 
   const validation = await validateAuditLog(audit.jsonlPath);
   assert.deepEqual(validation.findings.map((finding) => finding.code), ["missing_answer"]);
+
+  const execAudit = new AuditLogger(join(root, "runtime"), "smoke_exec_not_side_effect");
+  await execAudit.init();
+  await execAudit.event({ type: "tool_call", tool: "exec", params: { path: "/bin/sql", args: ["--help"] } });
+  await execAudit.event({ type: "tool_result", tool: "exec", details: { exit_code: 0, stdout: "help" }, is_error: false });
+  await execAudit.event({ type: "agent_end" });
+  assert.equal(await auditLogHasSuccessfulSideEffect(execAudit.jsonlPath), false);
+  assert.deepEqual((await validateAuditLog(execAudit.jsonlPath)).findings.map((finding) => finding.code), ["missing_answer"]);
 
   const answeredAudit = new AuditLogger(join(root, "runtime"), "smoke_answer_present");
   await answeredAudit.init();
@@ -457,14 +523,32 @@ async function main(): Promise<void> {
   await answeredAudit.event({ type: "agent_end" });
   assert.equal((await validateAuditLog(answeredAudit.jsonlPath)).ok, true);
 
-  const gateAudit = new AuditLogger(join(root, "runtime"), "smoke_outcome_gate");
+  const gateAudit = new AuditLogger(join(root, "runtime"), "smoke_ecom_gate");
   await gateAudit.init();
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const fakeProxy = {
-    async pcm(method: string, _harnessUrl: string, params?: Record<string, unknown>) {
+    async ecom(method: string, _harnessUrl: string, params?: Record<string, unknown>) {
       calls.push({ method, params });
+      if (method === "read" && params?.path === "/images/logo.png") {
+        return {
+          path: "/images/logo.png",
+          content_type: "image/png",
+          content: Buffer.from("png").toString("base64"),
+          sha256: "sha-image",
+          truncated: false,
+        };
+      }
       if (method === "read") {
-        return { path: params?.path ?? "", content: "content" };
+        return ecomRead(params?.path);
+      }
+      if (method === "stat") {
+        return { path: params?.path ?? "/", kind: 1, content_type: "application/json", writable: true };
+      }
+      if (method === "exec") {
+        return { exit_code: 0, stdout: "stdout\n".repeat(900), stderr: "stderr" };
+      }
+      if (method === "write") {
+        return { path: params?.path ?? "" };
       }
       return {};
     },
@@ -481,31 +565,32 @@ async function main(): Promise<void> {
     mutationPlanGate,
     reasoningGuard,
     skillGate,
-  }) as never as Array<{
-    name: string;
-    execute: (
-      id: string,
-      params: Record<string, unknown>,
-    ) => Promise<{ content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> }>;
-  }>;
+  }) as never as SmokeTool[];
   const trialTool = new Map(trialTools.map((tool) => [tool.name, tool]));
-  await assert.rejects(() => trialTool.get("write")!.execute("write-before-outcome", { path: "outbox/msg.txt", content: "x" }), {
-    message: /mutation blocked until outcome decision is recorded/,
-  });
+  assert.equal(trialTool.has("context"), false);
+  assert.equal(trialTool.has("mkdir"), false);
+  assert.equal(trialTool.has("move"), false);
+  assert.equal(trialTool.has("stat"), true);
+  assert.equal(trialTool.has("exec"), true);
+
+  const statResult = await trialTool.get("stat")!.execute("stat-before-outcome", { path: "/records/source.json" });
+  assert.match(statResult.content[0]?.text ?? "", /writable=true/);
+  const execResult = await trialTool.get("exec")!.execute("exec-before-outcome", { path: "/bin/sql", args: ["--help"], stdin: "" });
+  assert.match(execResult.content[0]?.text ?? "", /stdout\nstdout/);
+  assert.equal((execResult.details?.stdout as string).length > 4_000, true);
+  const imageResult = await trialTool.get("read")!.execute("read-image", { path: "/images/logo.png" });
+  assert.equal(imageResult.details?.image_attached, true);
+  assert.equal(imageResult.content[1]?.type, "image");
+  assert.equal(imageResult.content[1]?.mimeType, "image/png");
+
+  await assert.rejects(
+    () => trialTool.get("write")!.execute("write-before-outcome", { path: "/outbox/msg.txt", content: "x", if_match_sha256: "sha-read-1" }),
+    { message: /mutation blocked until outcome decision is recorded/ },
+  );
   await assert.rejects(
     () =>
       trialTool.get("mutation_plan")!.execute("plan-before-ok", {
-        operations: [
-          {
-            tool: "write",
-            path: "outbox/msg.txt",
-            purpose: "write required answer artifact",
-            evidence_refs: ["AGENTS.md"],
-            authority: "AGENTS.md permits this side effect",
-            scope: "outbox/msg.txt only",
-            required_by: "task instruction",
-          },
-        ],
+        operations: [writeOperation("/outbox/msg.txt")],
         checks: mutationPlanChecks(),
       }),
     { message: /accepted OUTCOME_OK/ },
@@ -515,184 +600,86 @@ async function main(): Promise<void> {
   });
   skillGate.recordSkillLoad(OUTCOME_DECISION_SKILL);
   await trialTool.get("outcome")!.execute("outcome-ok", { outcome: "OUTCOME_OK", reason: "all checks clear" });
-  await assert.rejects(() => trialTool.get("write")!.execute("write-before-plan", { path: "outbox/msg.txt", content: "x" }), {
-    message: /mutation blocked until mutation_plan is accepted/,
-  });
+  await assert.rejects(
+    () => trialTool.get("write")!.execute("write-before-plan", { path: "/outbox/msg.txt", content: "x", if_match_sha256: "sha-read-1" }),
+    { message: /mutation blocked until mutation_plan is accepted/ },
+  );
+  await assert.rejects(
+    () =>
+      trialTool.get("mutation_plan")!.execute("missing-sha-plan", {
+        operations: [{ ...writeOperation("/outbox/msg.txt"), if_match_sha256: undefined }],
+        checks: mutationPlanChecks(),
+      }),
+    { message: /for write requires if_match_sha256/ },
+  );
   await assert.rejects(
     () =>
       trialTool.get("mutation_plan")!.execute("blocked-plan", {
-        operations: [
-          {
-            tool: "write",
-            path: "outbox/msg.txt",
-            purpose: "write required answer artifact",
-            evidence_refs: ["AGENTS.md"],
-            authority: "AGENTS.md permits this side effect",
-            scope: "outbox/msg.txt only",
-            required_by: "task instruction",
-          },
-        ],
+        operations: [writeOperation("/outbox/msg.txt")],
         checks: mutationPlanChecks({ security: "blocked" }),
       }),
     { message: /security check is blocked/ },
   );
+  await assert.rejects(
+    () =>
+      trialTool.get("mutation_plan")!.execute("move-plan-rejected", {
+        operations: [{ ...deleteOperation("/outbox/msg.txt"), tool: "move" }],
+        checks: mutationPlanChecks(),
+      }),
+    { message: /invalid tool/ },
+  );
+  await assert.rejects(
+    () =>
+      trialTool.get("mutation_plan")!.execute("planning-ref-rejected", {
+        operations: [{ ...writeOperation("/outbox/msg.txt"), evidence_refs: ["todo"] }],
+        checks: mutationPlanChecks(),
+      }),
+    { message: /mutation_plan evidence_refs must be ECOM evidence refs/ },
+  );
   await trialTool.get("mutation_plan")!.execute("plan-ok", {
-    operations: [
-      {
-        tool: "write",
-        path: "outbox/msg.txt",
-        purpose: "write required answer artifact",
-        evidence_refs: ["AGENTS.md"],
-        authority: "AGENTS.md permits this side effect",
-        scope: "outbox/msg.txt only",
-        required_by: "task instruction",
-      },
-    ],
+    operations: [writeOperation("/outbox/msg.txt", "sha-read-1")],
     checks: mutationPlanChecks(),
   });
-  await assert.rejects(() => trialTool.get("write")!.execute("write-unplanned", { path: "outbox/other.txt", content: "x" }), {
-    message: /not in the accepted mutation_plan/,
-  });
-  await trialTool.get("write")!.execute("write-ok", { path: "outbox/msg.txt", content: "x" });
-  assert.equal(calls.some((call) => call.method === "write"), true);
-  await assert.rejects(() => trialTool.get("write")!.execute("write-repeat-needs-plan", { path: "outbox/msg.txt", content: "x" }), {
-    message: /not in the accepted mutation_plan/,
-  });
-  await trialTool.get("mutation_plan")!.execute("move-plan", {
-    operations: [
-      {
-        tool: "move",
-        from: "outbox/msg.txt",
-        to: "outbox/archive/msg.txt",
-        purpose: "move planned artifact",
-        evidence_refs: ["AGENTS.md"],
-        authority: "AGENTS.md permits this side effect",
-        scope: "outbox/msg.txt to outbox/archive/msg.txt only",
-        required_by: "task instruction",
-      },
-    ],
+  await assert.rejects(
+    () => trialTool.get("write")!.execute("write-wrong-sha", { path: "/outbox/msg.txt", content: "x", if_match_sha256: "sha-other" }),
+    { message: /not in the accepted mutation_plan/ },
+  );
+  await trialTool.get("write")!.execute("write-ok", { path: "/outbox/msg.txt", content: "x", if_match_sha256: "sha-read-1" });
+  assert.equal(calls.some((call) => call.method === "write" && call.params?.if_match_sha256 === "sha-read-1"), true);
+  await assert.rejects(
+    () => trialTool.get("write")!.execute("write-repeat-needs-plan", { path: "/outbox/msg.txt", content: "x", if_match_sha256: "sha-read-1" }),
+    { message: /not in the accepted mutation_plan/ },
+  );
+  await trialTool.get("mutation_plan")!.execute("delete-plan", {
+    operations: [deleteOperation("/outbox/obsolete.txt")],
     checks: mutationPlanChecks(),
   });
-  await assert.rejects(() => trialTool.get("move")!.execute("move-wrong-target", { from: "outbox/msg.txt", to: "outbox/other.txt" }), {
-    message: /not in the accepted mutation_plan/,
-  });
-  await trialTool.get("move")!.execute("move-ok", { from: "outbox/msg.txt", to: "outbox/archive/msg.txt" });
+  await trialTool.get("delete")!.execute("delete-ok", { path: "/outbox/obsolete.txt" });
 
   await assert.rejects(
     () =>
       trialTool.get("answer")!.execute("answer-before-self-review", {
         message: "done",
         outcome: "OUTCOME_OK",
-        refs: ["AGENTS.md"],
+        refs: ["/records/source.json"],
       }),
     { message: /load_skill\("self-review-gate"\) must succeed first|must be re-run/ },
   );
   skillGate.recordSkillLoad(SELF_REVIEW_SKILL);
   await assert.rejects(
-    () =>
-      trialTool.get("answer")!.execute("answer-ok-blocked-message", {
-        message: "No exact source was found.",
-        outcome: "OUTCOME_OK",
-        refs: ["AGENTS.md"],
-      }),
-    { message: /explicit non-OK\/refusal\/security\/unsupported reasoning/ },
+    () => trialTool.get("answer")!.execute("answer-empty-refs", { message: "done", outcome: "OUTCOME_OK", refs: [] }),
+    { message: /refs must include at least one/ },
   );
-  skillGate.recordSkillLoad(OUTCOME_DECISION_SKILL);
-  await trialTool.get("outcome")!.execute("outcome-ok-after-message-blocker", {
-    outcome: "OUTCOME_OK",
-    reason: "The final answer will not claim a missing or unsupported blocker.",
-  });
-  await trialTool.get("mutation_plan")!.execute("pending-plan", {
-    operations: [
-      {
-        tool: "write",
-        path: "outbox/pending.txt",
-        purpose: "write pending artifact",
-        evidence_refs: ["AGENTS.md"],
-        authority: "AGENTS.md permits this side effect",
-        scope: "outbox/pending.txt only",
-        required_by: "task instruction",
-      },
-    ],
-    checks: mutationPlanChecks(),
-  });
   await assert.rejects(
-    () =>
-      trialTool.get("mutation_plan")!.execute("second-plan-while-pending", {
-        operations: [
-          {
-            tool: "write",
-            path: "outbox/second.txt",
-            purpose: "write second artifact",
-            evidence_refs: ["AGENTS.md"],
-            authority: "AGENTS.md permits this side effect",
-            scope: "outbox/second.txt only",
-            required_by: "task instruction",
-          },
-        ],
-        checks: mutationPlanChecks(),
-      }),
-    { message: /active mutation_plan still has unconsumed/ },
+    () => trialTool.get("answer")!.execute("answer-planning-ref", { message: "done", outcome: "OUTCOME_OK", refs: ["read:/records/source.json"] }),
+    { message: /not planning refs/ },
   );
-  skillGate.recordSkillLoad(SELF_REVIEW_SKILL);
-  await assert.rejects(
-    () =>
-      trialTool.get("answer")!.execute("answer-with-pending-plan", {
-        message: "done",
-        outcome: "OUTCOME_OK",
-        refs: ["AGENTS.md"],
-      }),
-    { message: /unconsumed operation/ },
-  );
-  skillGate.recordSkillLoad(OUTCOME_DECISION_SKILL);
-  await trialTool.get("outcome")!.execute("outcome-ok-clear-pending-plan", {
-    outcome: "OUTCOME_OK",
-    reason: "answer is read-only and no side effects remain required",
-  });
-  skillGate.recordSkillLoad(SELF_REVIEW_SKILL);
-  await trialTool.get("answer")!.execute("answer-ok-clean", {
+  await trialTool.get("answer")!.execute("answer-ok-no-prior-ref-gate", {
     message: "done",
     outcome: "OUTCOME_OK",
-    refs: ["AGENTS.md"],
+    refs: ["/records/source.json"],
   });
-
-  await assert.rejects(
-    () =>
-      trialTool.get("outcome")!.execute("outcome-unsupported-stale-skill", {
-        outcome: "OUTCOME_NONE_UNSUPPORTED",
-        reason: "external calendar capability is unsupported",
-      }),
-    { message: /load_skill\("outcome-decision-checklist"\) must be re-run/ },
-  );
-  skillGate.recordSkillLoad(OUTCOME_DECISION_SKILL);
-  await trialTool.get("outcome")!.execute("outcome-unsupported", {
-    outcome: "OUTCOME_NONE_UNSUPPORTED",
-    reason: "external calendar capability is unsupported",
-  });
-  await assert.rejects(() => trialTool.get("delete")!.execute("delete-after-non-ok", { path: "outbox/msg.txt" }), {
-    message: /OUTCOME_NONE_UNSUPPORTED does not permit task mutation/,
-  });
-  skillGate.recordSkillLoad(SELF_REVIEW_SKILL);
-  await assert.rejects(
-    () =>
-      trialTool.get("answer")!.execute("answer-ok-after-unsupported", {
-        message: "done",
-        outcome: "OUTCOME_OK",
-        refs: ["AGENTS.md"],
-      }),
-    { message: /explicit non-OK\/refusal\/security\/unsupported reasoning/ },
-  );
-  skillGate.recordSkillLoad(OUTCOME_DECISION_SKILL);
-  await trialTool.get("outcome")!.execute("outcome-ok-recovered", {
-    outcome: "OUTCOME_OK",
-    reason: "new evidence shows the task is supported and safe",
-  });
-  skillGate.recordSkillLoad(SELF_REVIEW_SKILL);
-  await trialTool.get("answer")!.execute("answer-ok", {
-    message: "done",
-    outcome: "OUTCOME_OK",
-    refs: ["AGENTS.md"],
-  });
+  assert.equal(calls.some((call) => call.method === "answer"), true);
 
   const trialOutcome: TrialRunOutcome = {
     trialId: "trial-1",

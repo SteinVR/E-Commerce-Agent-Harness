@@ -152,7 +152,7 @@ async function commitProposal(ctx: CodeActToolContext, proposal: CodeActProposal
   };
   await ctx.audit.event({ type: "tool_call", tool: "answer", params: answerParams, source: "commit_solution" });
   try {
-    await ctx.proxy.pcm("answer", ctx.harnessUrl, answerParams);
+    await ctx.proxy.ecom("answer", ctx.harnessUrl, answerParams);
     ctx.codeActGate.markCommitted(proposal.proposal_id);
     await ctx.audit.event({
       type: "tool_result",
@@ -192,7 +192,7 @@ async function commitChange(ctx: CodeActToolContext, change: CodeActChange): Pro
     throw new Error(planDecision.reason);
   }
   try {
-    await ctx.proxy.pcm(change.tool, ctx.harnessUrl, proxyParams);
+    await ctx.proxy.ecom(change.tool, ctx.harnessUrl, proxyParams);
     const consumed = ctx.mutationPlanGate.recordSuccessfulMutation(planDecision);
     await ctx.audit.event({
       type: "mutation_plan_consumed",
@@ -288,16 +288,16 @@ function proposalCheckSchema() {
 
 function codeActChangeSchema() {
   return Type.Object({
-    tool: Type.Union([Type.Literal("write"), Type.Literal("delete"), Type.Literal("mkdir"), Type.Literal("move")]),
+    tool: Type.Union([Type.Literal("write"), Type.Literal("delete")]),
     path: Type.Optional(Type.String()),
-    from: Type.Optional(Type.String()),
-    to: Type.Optional(Type.String()),
+    if_match_sha256: Type.Optional(Type.String()),
     content: Type.Optional(Type.String()),
     purpose: Type.String(),
     evidence_refs: Type.Array(Type.String()),
     authority: Type.String(),
     scope: Type.String(),
     required_by: Type.String(),
+    expected_state_change: Type.String(),
   });
 }
 
@@ -317,26 +317,26 @@ function stripChangeContent(change: CodeActChange) {
 }
 
 function mutationRequest(change: CodeActChange): MutationRequest {
-  if (change.tool === "move") {
-    return { from: change.from, to: change.to };
-  }
-  return { path: change.path };
+  return {
+    path: change.path,
+    ...(change.tool === "write" ? { if_match_sha256: change.if_match_sha256 } : {}),
+  };
 }
 
 function proxyParamsForChange(change: CodeActChange): Record<string, unknown> {
-  if (change.tool === "move") {
-    return { from: change.from, to: change.to };
-  }
   if (change.tool === "write") {
-    return { path: change.path, content: change.content ?? "" };
+    return { path: change.path, content: change.content ?? "", if_match_sha256: change.if_match_sha256 ?? "" };
   }
   return { path: change.path };
 }
 
 function rejectPlanningRefs(refs: string[]): void {
+  if (refs.length === 0) {
+    throw new Error("codeact refs must include at least one ECOM evidence ref");
+  }
   const invalid = refs.filter((ref) => isPlanningRef(ref));
   if (invalid.length > 0) {
-    throw new Error(`codeact refs must be task workspace paths, not planning refs: ${invalid.join(", ")}`);
+    throw new Error(`codeact refs must be ECOM evidence refs, not planning refs: ${invalid.join(", ")}`);
   }
 }
 
@@ -349,8 +349,12 @@ function isPlanningRef(ref: string): boolean {
     normalized === "checklist_snapshot" ||
     normalized === "checklist_final_validation" ||
     normalized === "outcome" ||
+    normalized === "mutation_plan" ||
     normalized.startsWith("todo:") ||
     normalized.startsWith("checklist:") ||
+    normalized.startsWith("search:") ||
+    normalized.startsWith("read:") ||
+    normalized.startsWith("exec:") ||
     /^t\d+$/.test(normalized)
   );
 }

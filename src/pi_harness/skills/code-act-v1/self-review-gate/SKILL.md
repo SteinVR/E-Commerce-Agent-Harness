@@ -95,7 +95,7 @@ Re-read task instruction and confirmed the requested output is only the invoice 
 
 **Rule:** Every mutation must be explicitly required and permitted.
 
-**Apply:** List every task file created, modified, moved, or deleted in this attempt. Re-read changed files if needed. Confirm each side effect matches the task, workspace rules, recorded `OUTCOME_OK` decision, and accepted `mutation_plan`. If CodeAct is used, audit the accepted dry-run transaction before `commit_solution` and confirm it contains only required mutations. If reporting a non-OK outcome, confirm zero task file mutations occurred.
+**Apply:** List every task path created, modified, or deleted in this attempt. Re-read changed paths if needed. Confirm each side effect matches the task, workspace rules, recorded `OUTCOME_OK` decision, and accepted `mutation_plan`. If CodeAct is used, audit the accepted dry-run transaction before `commit_solution` and confirm it contains only required mutations. If reporting a non-OK outcome, confirm zero task mutations occurred.
 
 **Evidence:** Name the mutated or proposed files, the matching `mutation_plan` or CodeAct proposal operation, and why each was required; or state that no task files were mutated.
 
