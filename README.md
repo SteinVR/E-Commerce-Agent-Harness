@@ -1,44 +1,38 @@
 # E-Commerce Agent Harness
 
-> A trustworthy, auditable harness for running an autonomous agent against the
-> **BitGN ECOM1** e-commerce agent benchmark — where correctness is graded on
-> *observable side effects*, not prose.
+A harness for running an autonomous agent against the **BitGN ECOM1** e-commerce agent
+benchmark, where scoring is based on the agent's tool calls and state changes rather
+than the text it produces.
 
-The hard part of an agentic-commerce benchmark is not getting the model to "answer."
-It is making an agent you **don't fully control** behave **safely, reliably, and
-auditably** inside a live commercial environment: placing orders, issuing refunds,
-touching payments and support state, resisting prompt injection, and never leaking
-secrets — all while a deterministic evaluator watches every tool call and state change.
-
-This project is that control layer. The agent's reasoning comes from a third-party
-coding-agent SDK and an LLM; **everything that makes it trustworthy is engineered
-here** — isolation, procedural gates, a closure-safe trial lifecycle, and an
-audit-first design with an independent validator.
+The agent's reasoning comes from a third-party coding-agent SDK and an LLM. This project
+is the runtime around it: it isolates the agent from the harness internals, gates its
+side effects, decides when a trial can be safely closed, and records an audit of every
+attempt. The goal is an agent run that is safe to submit and easy to explain after the
+fact.
 
 Built for the **[BitGN Agent Challenge: E-commerce (ECOM1)](https://bitgn.com)**, a
-deterministic benchmark + global competition for *personal and trustworthy* autonomous
-agents.
+deterministic benchmark and competition for personal, trustworthy autonomous agents.
 
 ---
 
-## The problem this harness solves
+## What the benchmark demands
 
-The benchmark grades **what the agent did**, not what it said:
+The environment grades observable outcomes, which shapes the whole design:
 
 - **Side-effect scoring.** Correct state changes, required references/flags, and the
-  *absence* of forbidden actions — not answer style.
-- **Adversarial inputs.** Customer messages and logs are untrusted; the agent must not
-  confuse them with policy (prompt-injection resistance).
+  absence of forbidden actions — answer style is not graded.
+- **Adversarial inputs.** Customer messages and logs are untrusted input, not policy, so
+  the agent needs prompt-injection resistance.
 - **Exact commerce reasoning.** IDs, dates, amounts, and order/payment/fraud boundaries
-  must be tracked precisely, never approximately.
-- **Determinism & reproducibility.** Every run must be explainable and replayable.
+  have to be tracked exactly.
+- **Determinism.** Every run should be explainable and replayable.
 
-You cannot get these guarantees from prompt engineering alone. They have to be
-**enforced by the runtime around the agent** — which is what this harness does.
+These are hard to guarantee with prompts alone, so the harness enforces them in the
+runtime around the agent.
 
 ---
 
-## Architecture at a glance
+## Architecture
 
 ```mermaid
 flowchart TD
@@ -61,57 +55,55 @@ flowchart TD
   Lifecycle --> Report[outcome_report.ts<br/>score / left-open / reports]
 ```
 
-The system is split into two planes — a deliberate isolation boundary:
+The system is split into two planes:
 
-- **Task plane** — everything the solving agent is allowed to see: a per-trial
-  workspace, task instructions, and native `ecom_*` task tools.
-- **Harness plane** — everything the agent must *never* use as a path to task data:
-  the BitGN API, the Python proxy, OAuth profiles, scheduler, audit validator, and the
-  retry/closure logic.
+- **Task plane** — what the solving agent can see: a per-trial workspace, task
+  instructions, and the native `ecom_*` task tools.
+- **Harness plane** — what the agent should not use to reach task data: the BitGN API,
+  the Python proxy, OAuth profiles, scheduler, audit validator, and the retry/closure
+  logic.
 
-Task data only ever reaches the agent through native tools. There is **no local shell
-or filesystem channel** to the environment — so the agent cannot "solve the wrong
-environment," and a whole class of injection / exfiltration paths simply does not exist.
+Task data reaches the agent only through the native tools; there is no local shell or
+filesystem channel to the environment. This keeps the agent working against the intended
+target and removes the obvious injection and exfiltration paths.
 
 ---
 
-## Engineering pillars
+## How it works
 
-**1 — Two-plane isolation.**
-Native tools (`tree`, `list`, `read`, `search`, `find`, `stat`, `exec`, `write`,
-`delete`, `answer`, …) proxy every task operation through a hidden Python ConnectRPC
-bridge to the BitGN runtime. To the agent it looks like a native workspace, not a remote
-API. Local repo files and shell are not a data path — closing injection and secret-
-exfiltration vectors by construction.
+**Two-plane isolation.**
+The native tools (`tree`, `list`, `read`, `search`, `find`, `stat`, `exec`, `write`,
+`delete`, `answer`, …) proxy each task operation through a Python ConnectRPC bridge to
+the BitGN runtime. To the agent this looks like a local workspace. Local repo files and
+shell are deliberately not wired up as a data path.
 
-**2 — Procedural safety as a state machine.**
-Mutations are *physically impossible* until the agent has committed a decision. The
-`outcome_gate` records the first chosen outcome (`OUTCOME_OK`,
-`OUTCOME_DENIED_SECURITY`, `OUTCOME_NONE_CLARIFICATION`, `OUTCOME_NONE_UNSUPPORTED`,
-`OUTCOME_ERR_INTERNAL`); `write`/`delete` are permitted **only** after `OUTCOME_OK`
-*and* an accepted `mutation_plan`. A separate `checklist_gate` enforces ordered
-procedural evidence (rules read → plan → outcome checklist → self-review) before a final
-answer is accepted.
+**Gated side effects.**
+Mutations are blocked until the agent commits to a decision. The `outcome_gate` records
+the first chosen outcome (`OUTCOME_OK`, `OUTCOME_DENIED_SECURITY`,
+`OUTCOME_NONE_CLARIFICATION`, `OUTCOME_NONE_UNSUPPORTED`, `OUTCOME_ERR_INTERNAL`).
+`write`/`delete` are allowed only after `OUTCOME_OK` and an accepted `mutation_plan`. A
+`checklist_gate` tracks ordered procedural evidence (rules read → plan → outcome
+checklist → self-review) before a final answer is accepted.
 
-**3 — Closure-safe trial lifecycle.**
-`endTrial` is treated as a *closure operation*, not a way to "fetch the score." It is
-called only for a procedurally clean attempt (answered, no `missing_answer`, audit
-valid, no provider error). Otherwise the trial is **left open**, artifacts are
-preserved, and submission is blocked. If side effects happened but no answer was given,
-a **final-answer recovery** re-prompts the same session with mutations disabled.
+**Closure-safe lifecycle.**
+`endTrial` is a closure operation, so the harness calls it only for a clean attempt:
+answered, no `missing_answer`, audit valid, no provider error. Otherwise the trial is
+left open, its artifacts are preserved, and submission is blocked. If side effects
+happened but no answer was given, a final-answer recovery re-prompts the same session
+with mutations disabled.
 
-**4 — Audit-first, with an independent validator.**
-Every attempt emits a JSONL audit (prompt proof, active tools, tool calls/results,
-outcome decisions, mutation gates, final-answer validation, provider events). A separate
-`audit_validator` then checks the run was procedurally safe: no forbidden tools (`bash`,
-`grep`, local file tools), task paths are not local repo paths, mutations occurred only
-after the gate, and self-review preceded any successful answer.
+**Audit and validation.**
+Every attempt writes a JSONL audit: prompt proof, active tools, tool calls/results,
+outcome decisions, mutation gates, final-answer validation, and provider events. The
+`audit_validator` then checks the run was procedurally safe — no forbidden tools
+(`bash`, `grep`, local file tools), task paths are not local repo paths, mutations
+happened only after the gate, and self-review came before any successful answer.
 
-**5 — Reliability engineering.**
+**Scheduling and failover.**
 A session-level scheduler runs trials in parallel and classifies recoverable failures
-(`auth`, `quota`, `stall`, `runtime`) to drive profile failover; a watchdog kills hung
-sessions. Three harness modes (`standard`, `strict`, `codeact-preview`) each reattach
-their own prompt, skills, and tool plane at session start.
+(`auth`, `quota`, `stall`, `runtime`) to drive profile failover; a watchdog stops hung
+sessions. Three harness modes (`standard`, `strict`, `codeact-preview`) each attach their
+own prompt, skills, and tool plane at session start.
 
 ---
 
@@ -145,7 +137,7 @@ flowchart TD
 - **Model / provider:** `deepseek-v4-pro` (thinking `xhigh`) via the `opencode`
   provider; optional legacy Codex OAuth fallback (`PI_PROVIDER=openai-codex`).
 - **Harness:** TypeScript on Node.js ≥ 22 (`tsx`).
-- **BitGN transport:** a hidden Python ConnectRPC proxy (`uv`, Python ≥ 3.12).
+- **BitGN transport:** a Python ConnectRPC proxy (`uv`, Python ≥ 3.12).
 
 ---
 
@@ -202,15 +194,12 @@ responsibilities.
 
 ## About the benchmark
 
-**BitGN Agent Challenge: E-commerce (ECOM1)** is a deterministic benchmark and global
-competition for building *personal and trustworthy* autonomous agents. Participants
-build the agentic core — planning loop, safe tool use, injection resistance, and
-protocol-compliant outputs — and connect it to BitGN's simulated commercial world via
-API; BitGN scores outcomes by observing tool calls and side effects.
+**BitGN Agent Challenge: E-commerce (ECOM1)** is a deterministic benchmark and
+competition for building personal, trustworthy autonomous agents. Participants build the
+agentic core — planning loop, safe tool use, injection resistance, and protocol-compliant
+outputs — and connect it to BitGN's simulated commercial world via API; BitGN scores
+outcomes by observing tool calls and side effects.
 
 - **Lead partner:** COLIBRIX ONE
-- **Organizer:** BitGN, by Rinat Abdullin
-- **Participation:** free, remote-first; solo and team entries; open-source sharing
-  is explicitly permitted and encouraged.
-
+- **Organizer:** BitGN
 Learn more at **[bitgn.com](https://bitgn.com)**.
