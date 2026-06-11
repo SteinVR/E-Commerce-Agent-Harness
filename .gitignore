@@ -6,6 +6,10 @@
 !src/runtime_template/.pi/skills/verification/SKILL.md
 .env
 *.DS_Store
+AGENTS.md
+CLAUDE.md
+
+
 # Node / TypeScript runtime
 node_modules/
 
