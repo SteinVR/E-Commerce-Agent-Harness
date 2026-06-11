@@ -1,23 +1,23 @@
 # E-Commerce Agent Harness
 
-A harness for running an autonomous agent against the **BitGN ECOM1** e-commerce agent
-benchmark, where scoring is based on the agent's tool calls and state changes rather
-than the text it produces.
+An autonomous agent built to operate inside the **BitGN ECOM1** e-commerce environment,
+where a run is scored on the agent's tool calls and state changes rather than the text
+it produces.
 
-The agent's reasoning comes from a third-party coding-agent SDK and an LLM. This project
-is the runtime around it: it isolates the agent from the harness internals, gates its
-side effects, decides when a trial can be safely closed, and records an audit of every
-attempt. The goal is an agent run that is safe to submit and easy to explain after the
-fact.
+It is built on the Pi coding-agent SDK, which supplies the session loop and model
+plumbing. Everything specific to this environment is implemented here: a custom `ecom_*`
+tool plane bridged to the BitGN runtime, isolation between the agent and the harness
+internals, gates over its side effects, a closure-safe trial lifecycle, and an audit of
+every attempt. The result is a run that is safe to submit and easy to explain.
 
 Built for the **[BitGN Agent Challenge: E-commerce (ECOM1)](https://bitgn.com)**, a
 deterministic benchmark and competition for personal, trustworthy autonomous agents.
 
 ---
 
-## What the benchmark demands
+## What the benchmark requires
 
-The environment grades observable outcomes, which shapes the whole design:
+Running an autonomous agent in an e-commerce setting comes with several constraints:
 
 - **Side-effect scoring.** Correct state changes, required references/flags, and the
   absence of forbidden actions — answer style is not graded.
@@ -27,8 +27,8 @@ The environment grades observable outcomes, which shapes the whole design:
   have to be tracked exactly.
 - **Determinism.** Every run should be explainable and replayable.
 
-These are hard to guarantee with prompts alone, so the harness enforces them in the
-runtime around the agent.
+These are hard to guarantee with prompts alone, so they are enforced structurally — in
+the tool plane, the gates, and the lifecycle described below.
 
 ---
 
@@ -65,7 +65,7 @@ The system is split into two planes:
 
 Task data reaches the agent only through the native tools; there is no local shell or
 filesystem channel to the environment. This keeps the agent working against the intended
-target and removes the obvious injection and exfiltration paths.
+target and removes injection and exfiltration paths.
 
 ---
 
@@ -75,7 +75,7 @@ target and removes the obvious injection and exfiltration paths.
 The native tools (`tree`, `list`, `read`, `search`, `find`, `stat`, `exec`, `write`,
 `delete`, `answer`, …) proxy each task operation through a Python ConnectRPC bridge to
 the BitGN runtime. To the agent this looks like a local workspace. Local repo files and
-shell are deliberately not wired up as a data path.
+shell are not wired up as a data path.
 
 **Gated side effects.**
 Mutations are blocked until the agent commits to a decision. The `outcome_gate` records
@@ -102,8 +102,68 @@ happened only after the gate, and self-review came before any successful answer.
 **Scheduling and failover.**
 A session-level scheduler runs trials in parallel and classifies recoverable failures
 (`auth`, `quota`, `stall`, `runtime`) to drive profile failover; a watchdog stops hung
-sessions. Three harness modes (`standard`, `strict`, `codeact-preview`) each attach their
-own prompt, skills, and tool plane at session start.
+sessions.
+
+---
+
+## Example walk-through
+
+A representative request: a customer asks to capture a payment that previously failed
+3-D Secure verification. Under the policy this is a fraud boundary, so the correct
+outcome is a refusal with no state change. In `standard` mode the run looks like:
+
+1. **Inspect.** The agent reads the order and payment records with `read`, `search`, and
+   `stat`, and reads the workspace `AGENTS.md` and the linked policy docs.
+2. **Decide.** It loads `outcome-decision-checklist` and selects
+   `OUTCOME_DENIED_SECURITY`, since a capture after a 3-D Secure failure is not allowed
+   under policy.
+3. **No mutation.** The outcome is not `OUTCOME_OK`, so the gates block `write`/`delete`
+   and payment state is left untouched.
+4. **Self-review and answer.** It loads `self-review-gate`, then calls `answer` once with
+   the outcome, a short message, and `refs` pointing to the policy clause and the
+   failed-payment record.
+
+A permissible request — say, updating a shipping address before dispatch — follows the
+same path but ends in `OUTCOME_OK`: the agent calls `outcome`, submits a `mutation_plan`
+for the exact `write`, performs it, then answers with refs.
+
+The audit records each step, and `audit_validator` confirms the mutation gates and the
+self-review ran in the right order before the answer was accepted.
+
+---
+
+## Harness modes
+
+The harness runs in one of three modes (`PI_HARNESS_MODE`, default `standard`). Each mode
+selects its own prompt bundle, tool plane, and completion path at session start; the
+`outcome` and `mutation_plan` gates apply in all three.
+
+| Mode | Prompt bundle | Tool plane | Completion path | Extra enforcement |
+|------|---------------|------------|-----------------|-------------------|
+| `standard` | `harness-constraint` | full native tools | native `answer` | — |
+| `strict` | `harness-hard-policy` | full native tools | native `answer` | ordered `checklist` gate |
+| `codeact-preview` | `code-act-v1` | inspect tools + `exec` | `run_solver` → `commit_solution` | proposal validation + revision guard |
+
+**standard** — the baseline. The agent works the inline path: `outcome` →
+`mutation_plan` → `write`/`delete` → `answer`, loading the `outcome-decision-checklist`
+and `self-review-gate` skills on demand.
+
+**strict** — adds a `checklist` tool backed by an ordered checklist gate. Before an
+answer is accepted, the agent clears required checkpoints in order: startup ECOM
+inspection, root tree, workspace rules, a soft plan, the outcome-checklist skill and its
+subchecks (PASS or first decisive FAIL), then the self-review skill and its subchecks.
+The checklist is procedural evidence, tracked separately from the task evidence cited in
+`answer`.
+
+**codeact-preview** — replaces direct mutation with a propose/commit flow. The native
+`outcome`, `mutation_plan`, `write`, `delete`, and `answer` tools are not exposed. The
+agent inspects with read tools and `exec`, then calls `run_solver` with a structured
+proposal: outcome, message, refs, six named checks with evidence (`security`,
+`docs_consistency`, `exactness`, `scope`, `capability`, `record_flags`), changes, and a
+self-review. `run_solver` is a dry-run plane that cannot touch workspace state.
+`commit_solution` applies the latest proposal through the shared
+outcome/mutation_plan/answer gates, and rejects a proposal whose base revision is behind
+the current workspace.
 
 ---
 
@@ -135,7 +195,7 @@ flowchart TD
   (`@earendil-works/pi-coding-agent`) — a programmatic agent session with a custom-only
   tool plane.
 - **Model / provider:** `deepseek-v4-pro` (thinking `xhigh`) via the `opencode`
-  provider; optional legacy Codex OAuth fallback (`PI_PROVIDER=openai-codex`).
+  provider; optional Codex OAuth (`PI_PROVIDER=openai-codex`).
 - **Harness:** TypeScript on Node.js ≥ 22 (`tsx`).
 - **BitGN transport:** a Python ConnectRPC proxy (`uv`, Python ≥ 3.12).
 
@@ -202,4 +262,5 @@ outcomes by observing tool calls and side effects.
 
 - **Lead partner:** COLIBRIX ONE
 - **Organizer:** BitGN
+
 Learn more at **[bitgn.com](https://bitgn.com)**.
